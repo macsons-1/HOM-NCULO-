@@ -42,17 +42,20 @@ jobs:
           ARCHIVO: \${{ github.event.inputs.archivo_objetivo }}
           PROMPT_MEJORA: \${{ github.event.inputs.instruccion_visual }}
         run: |
-          node -e '
+          cat << 'EOF' > mejorar.js
           const fs = require("fs");
           const { GoogleGenAI } = require("@google/genai");
 
           async function run() {
+            if (!process.env.GEMINI_API_KEY) {
+              console.error("ERROR: Falta el secreto GEMINI_API_KEY en Configuración.");
+              process.exit(1);
+            }
             const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
             const archivo = process.env.ARCHIVO;
             
             if (!fs.existsSync(archivo)) {
               console.error("ERROR: No se encontró el archivo:", archivo);
-              console.error("Asegúrate de haber subido la carpeta src/ desde Google AI Studio primero.");
               process.exit(1);
             }
 
@@ -62,7 +65,7 @@ jobs:
             REGLAS ESTRICTAS:
             1. Mantén intactas todas las importaciones, exportaciones, nombres de funciones y tipos TypeScript.
             2. No rompas la compatibilidad con el resto del proyecto.
-            3. Devuelve ÚNICAMENTE el código TypeScript completo actualizado, sin bloques markdown (\`\`\`) ni explicaciones:\n\n\${codigoActual}`;
+            3. Devuelve ÚNICAMENTE el código TypeScript completo actualizado, sin bloques markdown ni explicaciones:\n\n${codigoActual}`;
 
             const response = await ai.models.generateContent({
               model: "gemini-2.5-flash",
@@ -81,7 +84,9 @@ jobs:
             console.error(err);
             process.exit(1);
           });
-          '
+          EOF
+          node mejorar.js
+          rm mejorar.js
 
       - name: Guardar cambios en GitHub
         run: |
