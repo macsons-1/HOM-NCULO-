@@ -1,0 +1,6 @@
+{
+  "name": "HOMÚNCULO",
+  "description": "Entidad digital evolutiva adaptativa que nace y evoluciona a partir de tus experiencias, memoria longitudinal y diálogo multimodal.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
