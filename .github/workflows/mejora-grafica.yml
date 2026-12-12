@@ -8,13 +8,13 @@ on:
         required: true
         default: 'Eleva el realismo visual al máximo: iluminación volumétrica cinematográfica, reflejos PBR orgánicos, partículas atmosféricas y movimientos vivos fluidos sin perder rendimiento en móviles.'
       modelo:
-        description: 'Modelo de IA (pro = mejor código, pero más lento y con más límites)'
+        description: 'Modelo de IA (3.1 pro = más razonamiento, pero más lento y con más límites)'
         required: true
-        default: 'gemini-2.5-flash'
+        default: 'gemini-3.8-flash'
         type: choice
         options:
-          - gemini-2.5-flash
-          - gemini-2.5-pro
+          - gemini-3.8-flash
+          - gemini-3.1-pro-preview
       mundo:
         description: 'Escenario 3D (worldBuilder.ts)'
         type: boolean
@@ -31,6 +31,15 @@ on:
         description: 'Panel holográfico (EcosystemWorldPanel.tsx)'
         type: boolean
         default: true
+      sonido:
+        description: 'Sonido inmersivo (busca solo tus archivos de audio)'
+        type: boolean
+        default: true
+      archivo_sonido:
+        description: 'Opcional: ruta(s) de tu código de audio separadas por coma. Vacío = buscar automático'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -43,26 +52,28 @@ concurrency:
 jobs:
   mejorar-todo-3d:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Descargar archivos del proyecto
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configurar Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Instalar dependencias del proyecto y SDK de Gemini
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm install --no-save @google/genai
+          # --legacy-peer-deps: el proyecto tiene un choque de versiones entre vite y esbuild
+          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps || npm install --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+          npm install --no-save --legacy-peer-deps @google/genai
 
       # Si el proyecto ya no compila antes de empezar, mejor enterarse ahora
       - name: Verificar que el proyecto compila antes de tocar nada
         run: npm run build --if-present
 
-      - name: Ejecutar Mejora Visual Total en los motores 3D
+      - name: Ejecutar Mejora Visual y Sonora en los motores 3D
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ORDEN_MAESTRA: ${{ github.event.inputs.instruccion_general }}
@@ -71,6 +82,8 @@ jobs:
           PIEL: ${{ github.event.inputs.piel }}
           HOMUNCULO: ${{ github.event.inputs.homunculo }}
           PANEL: ${{ github.event.inputs.panel }}
+          SONIDO: ${{ github.event.inputs.sonido }}
+          ARCHIVO_SONIDO: ${{ github.event.inputs.archivo_sonido }}
         run: |
           # .cjs para que funcione aunque el proyecto tenga "type": "module"
           trap 'rm -f .mejorar-robot.cjs' EXIT
@@ -80,19 +93,28 @@ jobs:
           const { GoogleGenAI } = require("@google/genai");
 
           const { GEMINI_API_KEY, ORDEN_MAESTRA, MODELO } = process.env;
+          const PAUSA_MS = Number(process.env.PAUSA_MS || 5000);
+          const MAX_CARACTERES = 90000; // archivos más grandes no caben en la respuesta de la IA
 
           const REGLAS = [
-            "Eres un director técnico senior de Three.js, shaders GLSL, iluminación PBR y UI holográfica.",
+            "Eres un director técnico senior de Three.js, shaders GLSL, iluminación PBR, UI holográfica y audio espacial con Web Audio.",
             "REGLAS ESTRICTAS:",
             "1. Mantén intactas todas las importaciones, exportaciones, nombres de funciones, props y tipos TypeScript. Otros archivos del proyecto dependen de ellos.",
             "2. No rompas la compatibilidad con el resto del proyecto.",
-            "3. No agregues dependencias nuevas de npm.",
+            "3. No agregues dependencias nuevas de npm ni archivos de audio/imagen externos.",
             "4. Rendimiento móvil: pixelRatio <= 2, pocas llamadas de dibujo, texturas y geometrías livianas, y libera con dispose() lo que crees.",
-            "5. Devuelve el archivo COMPLETO. Prohibido abreviar con comentarios tipo '// resto del código igual'.",
-            "6. Devuelve ÚNICAMENTE código TypeScript, sin bloques markdown ni explicaciones."
+            "5. Si el archivo maneja audio: no reproduzcas nada antes de un gesto del usuario, usa volumen maestro moderado con limitador (DynamicsCompressorNode), rampas de ganancia sin clics y libera nodos con disconnect().",
+            "6. Devuelve el archivo COMPLETO. Prohibido abreviar con comentarios tipo '// resto del código igual'.",
+            "7. Devuelve ÚNICAMENTE código TypeScript, sin bloques markdown ni explicaciones."
           ].join("\n");
 
-          const objetivos = [
+          const ENFOQUE_SONIDO =
+            "Sonido inmersivo: audio espacial 3D (PannerNode HRTF o PositionalAudio), capas ambientales con transiciones suaves, " +
+            "latido y respiración sincronizados con la animación, reverb procedural ligero y sonidos sintetizados con Web Audio. " +
+            "Obligatorio: nada suena antes de un gesto táctil del usuario (AudioContext.resume), volumen maestro moderado con limitador, " +
+            "suspender el contexto cuando la pestaña esté oculta para ahorrar batería y limitar la cantidad de nodos activos.";
+
+          const objetivosBase = [
             {
               ruta: "src/three/worldBuilder.ts",
               activo: process.env.MUNDO === "true",
@@ -115,11 +137,31 @@ jobs:
             }
           ];
 
+          const PATRON_AUDIO = /AudioContext|webkitAudioContext|PositionalAudio|THREE\.Audio|AudioListener|new Audio\(|\bHowl\b|\bTone\./g;
+
           const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 
           const exportsDe = (codigo) =>
             [...codigo.matchAll(/export\s+(?:default\s+)?(?:async\s+)?(?:function|const|let|class|interface|type|enum)\s+([\w$]+)/g)]
               .map((m) => m[1]);
+
+          // Busca en src/ los archivos que ya usan audio (los 3 con más coincidencias)
+          function buscarArchivosDeAudio(excluir) {
+            const encontrados = [];
+            const recorrer = (dir) => {
+              for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                const ruta = dir + "/" + e.name;
+                if (e.isDirectory()) {
+                  if (!["node_modules", "dist", "build", ".git"].includes(e.name)) recorrer(ruta);
+                } else if (/\.(ts|tsx|js|jsx)$/.test(e.name) && !/\.(test|spec|d)\./.test(e.name) && !excluir.includes(ruta)) {
+                  const n = (fs.readFileSync(ruta, "utf8").match(PATRON_AUDIO) || []).length;
+                  if (n > 0) encontrados.push({ ruta, n });
+                }
+              }
+            };
+            if (fs.existsSync("src")) recorrer("src");
+            return encontrados.sort((a, b) => b.n - a.n).slice(0, 3).map((x) => x.ruta);
+          }
 
           // Reintenta si la API falla o está saturada
           async function generar(ai, contents) {
@@ -128,7 +170,7 @@ jobs:
                 return await ai.models.generateContent({
                   model: MODELO,
                   contents,
-                  config: { systemInstruction: REGLAS, temperature: 0.4, maxOutputTokens: 65536 },
+                  config: { systemInstruction: REGLAS, maxOutputTokens: 65536 },
                 });
               } catch (err) {
                 console.warn("Intento " + intento + " falló: " + err.message);
@@ -176,6 +218,26 @@ jobs:
             }
             const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
             const filas = [];
+            const objetivos = [...objetivosBase];
+
+            // Módulo de sonido: ruta manual o búsqueda automática
+            if (process.env.SONIDO === "true") {
+              const yaIncluidos = objetivosBase.map((o) => o.ruta);
+              const manual = (process.env.ARCHIVO_SONIDO || "").split(",").map((s) => s.trim()).filter(Boolean);
+              let rutas = [];
+              if (manual.length) {
+                for (const r of manual) {
+                  if (!r.startsWith("src/") || r.includes("..")) filas.push("| ⚠️ | `" + r + "` | ruta no válida (debe empezar con src/) |");
+                  else if (yaIncluidos.includes(r)) filas.push("| ⚠️ | `" + r + "` | ya pertenece a otro módulo |");
+                  else rutas.push(r);
+                }
+              } else {
+                rutas = buscarArchivosDeAudio(yaIncluidos);
+                if (!rutas.length) filas.push("| ⚠️ | (sonido) | no se encontró código de audio en src/; escribe la ruta en 'archivo_sonido' |");
+              }
+              for (const ruta of rutas) objetivos.push({ ruta, activo: true, enfoque: ENFOQUE_SONIDO });
+            }
+
             let ok = 0;
             let intentados = 0;
 
@@ -183,9 +245,14 @@ jobs:
               if (!item.activo) { filas.push("| ⏭️ | `" + item.ruta + "` | desactivado |"); continue; }
               if (!fs.existsSync(item.ruta)) { filas.push("| ⚠️ | `" + item.ruta + "` | no existe |"); continue; }
 
+              const original = fs.readFileSync(item.ruta, "utf8");
+              if (original.length > MAX_CARACTERES) {
+                filas.push("| ⚠️ | `" + item.ruta + "` | demasiado grande para la IA (más de " + MAX_CARACTERES + " caracteres) |");
+                continue;
+              }
+
               intentados++;
               console.log("Potenciando:", item.ruta);
-              const original = fs.readFileSync(item.ruta, "utf8");
               try {
                 const nuevo = await mejorar(ai, item, original);
                 fs.writeFileSync(item.ruta, nuevo + "\n", "utf8");
@@ -200,7 +267,7 @@ jobs:
                 console.warn("Descartado:", item.ruta, "-", motivo);
                 filas.push("| ❌ | `" + item.ruta + "` | descartado: " + motivo + " |");
               }
-              await dormir(5000);
+              await dormir(PAUSA_MS);
             }
 
             const resumen =
@@ -240,12 +307,12 @@ jobs:
           # Un commit por archivo: si uno no te gusta, lo revertes solo
           for f in "${ARCHIVOS[@]}"; do
             git add -- "$f"
-            git commit -m "Mejora visual 3D por IA: $f"
+            git commit -m "Mejora visual y sonora 3D por IA: $f"
           done
           git push -u origin "$RAMA"
 
           gh pr create \
             --base "$BASE" \
             --head "$RAMA" \
-            --title "Mejora visual 3D total (${#ARCHIVOS[@]} archivos)" \
+            --title "Mejora 3D total (${#ARCHIVOS[@]} archivos)" \
             --body-file .robot-resumen.md
