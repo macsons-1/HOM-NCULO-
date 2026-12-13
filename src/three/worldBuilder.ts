@@ -105,62 +105,59 @@ function createBasaltMyceliumTextures(
   const bCtx = bumpCanvas.getContext('2d')!;
   const eCtx = emissiveCanvas.getContext('2d')!;
 
-  // Dark obsidian basalt radial floor
-  const bg = cCtx.createRadialGradient(256, 256, 24, 256, 256, 256);
-  bg.addColorStop(0, inLimbo ? '#11182c' : '#0f131f');
-  bg.addColorStop(0.65, '#090c14');
-  bg.addColorStop(1, '#050609');
+  const bg = cCtx.createRadialGradient(256, 256, 16, 256, 256, 256);
+  bg.addColorStop(0, inLimbo ? '#0e1628' : '#0a0d18');
+  bg.addColorStop(0.55, '#070911');
+  bg.addColorStop(1, '#030407');
   cCtx.fillStyle = bg;
   cCtx.fillRect(0, 0, size, size);
 
-  rCtx.fillStyle = inLimbo ? 'rgb(96,96,96)' : 'rgb(148,148,148)';
+  rCtx.fillStyle = inLimbo ? 'rgb(68,74,92)' : 'rgb(120,126,140)';
   rCtx.fillRect(0, 0, size, size);
 
-  bCtx.fillStyle = 'rgb(124,124,124)';
+  bCtx.fillStyle = 'rgb(128,128,128)';
   bCtx.fillRect(0, 0, size, size);
 
   eCtx.fillStyle = 'rgb(0,0,0)';
   eCtx.fillRect(0, 0, size, size);
 
-  // Subtle geometric basalt fracture cells & glowing mycelial veins radiating from center
-  let seed = 7919;
+  let seed = 8191;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < 160; i++) {
+  for (let i = 0; i < 180; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const rad = 8 + rand() * 34;
+    const rad = 7 + rand() * 32;
 
-    const shade = Math.floor(14 + rand() * 18);
-    cCtx.fillStyle = `rgba(${shade}, ${shade + 4}, ${shade + 12}, 0.25)`;
+    const shade = Math.floor(10 + rand() * 22);
+    cCtx.fillStyle = `rgba(${shade}, ${shade + 4}, ${shade + 14}, 0.28)`;
     cCtx.beginPath();
     cCtx.arc(x, y, rad, 0, Math.PI * 2);
     cCtx.fill();
 
-    const hVal = Math.floor(96 + rand() * 72);
-    bCtx.fillStyle = `rgba(${hVal},${hVal},${hVal},0.3)`;
+    const hVal = Math.floor(80 + rand() * 88);
+    bCtx.fillStyle = `rgba(${hVal},${hVal},${hVal},0.35)`;
     bCtx.beginPath();
-    bCtx.arc(x, y, rad * 0.8, 0, Math.PI * 2);
+    bCtx.arc(x, y, rad * 0.85, 0, Math.PI * 2);
     bCtx.fill();
 
-    const rVal = Math.floor(92 + rand() * 98);
-    rCtx.fillStyle = `rgba(${rVal},${rVal},${rVal},0.28)`;
+    const rVal = Math.floor(70 + rand() * 110);
+    rCtx.fillStyle = `rgba(${rVal},${rVal},${rVal},0.32)`;
     rCtx.beginPath();
     rCtx.arc(x, y, rad * 0.75, 0, Math.PI * 2);
     rCtx.fill();
   }
 
-  // Concentric mycelial & alchemical ley-lines
   const chamberHex = `#${chamberColor.getHexString()}`;
   const goldHex = `#${goldColor.getHexString()}`;
 
-  for (let ray = 0; ray < 14; ray++) {
+  for (let ray = 0; ray < 16; ray++) {
     let px = 256;
     let py = 256;
-    let angle = (ray / 14) * Math.PI * 2 + (rand() - 0.5) * 0.25;
+    let angle = (ray / 16) * Math.PI * 2 + (rand() - 0.5) * 0.2;
 
     eCtx.beginPath();
     cCtx.beginPath();
@@ -169,9 +166,9 @@ function createBasaltMyceliumTextures(
     cCtx.moveTo(px, py);
     bCtx.moveTo(px, py);
 
-    for (let step = 0; step < 8; step++) {
-      angle += (rand() - 0.5) * 0.55;
-      const dist = 16 + rand() * 18;
+    for (let step = 0; step < 9; step++) {
+      angle += (rand() - 0.5) * 0.5;
+      const dist = 14 + rand() * 20;
       px += Math.cos(angle) * dist;
       py += Math.sin(angle) * dist;
       eCtx.lineTo(px, py);
@@ -179,18 +176,21 @@ function createBasaltMyceliumTextures(
       bCtx.lineTo(px, py);
     }
 
-    eCtx.strokeStyle = ray % 3 === 0 ? goldHex : chamberHex;
-    eCtx.globalAlpha = inLimbo ? 0.52 : 0.34;
-    eCtx.lineWidth = ray % 3 === 0 ? 1.8 : 1.3;
+    const isGold = ray % 3 === 0;
+    const strokeHex = isGold ? goldHex : chamberHex;
+
+    eCtx.strokeStyle = strokeHex;
+    eCtx.globalAlpha = inLimbo ? 0.65 : 0.42;
+    eCtx.lineWidth = isGold ? 2.2 : 1.4;
     eCtx.stroke();
 
-    cCtx.strokeStyle = ray % 3 === 0 ? goldHex : chamberHex;
-    cCtx.globalAlpha = 0.22;
-    cCtx.lineWidth = 2.0;
+    cCtx.strokeStyle = strokeHex;
+    cCtx.globalAlpha = 0.28;
+    cCtx.lineWidth = 2.4;
     cCtx.stroke();
 
-    bCtx.strokeStyle = 'rgb(186,186,186)';
-    bCtx.globalAlpha = 0.35;
+    bCtx.strokeStyle = 'rgb(210,210,210)';
+    bCtx.globalAlpha = 0.45;
     bCtx.lineWidth = 2.0;
     bCtx.stroke();
   }
@@ -232,31 +232,31 @@ function buildCompositeStructure(
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: primary,
-    roughness: 0.28,
-    metalness: 0.45,
-    clearcoat: 0.72,
+    roughness: 0.24,
+    metalness: 0.48,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.18,
     emissive: primary,
-    emissiveIntensity: 0.2,
+    emissiveIntensity: 0.25,
   });
   const glowMat = new THREE.MeshStandardMaterial({
     color: secondary,
     emissive: secondary,
-    emissiveIntensity: 1.55,
-    roughness: 0.14,
-    metalness: 0.35,
+    emissiveIntensity: 1.8,
+    roughness: 0.12,
+    metalness: 0.4,
   });
   const baseMat = new THREE.MeshStandardMaterial({
-    color: primary.clone().multiplyScalar(0.32),
-    roughness: 0.74,
-    metalness: 0.18,
+    color: primary.clone().multiplyScalar(0.28),
+    roughness: 0.76,
+    metalness: 0.22,
   });
   materials.push(bodyMat, glowMat, baseMat);
 
-  // Grounded plinth base
-  const plinthGeo = new THREE.CylinderGeometry(0.36, 0.48, 0.14, 8);
+  const plinthGeo = new THREE.CylinderGeometry(0.38, 0.52, 0.16, 8);
   geometries.push(plinthGeo);
   const plinth = new THREE.Mesh(plinthGeo, baseMat);
-  plinth.position.y = 0.07;
+  plinth.position.y = 0.08;
   plinth.receiveShadow = true;
   g.add(plinth);
 
@@ -367,7 +367,6 @@ export function buildWorldEnvironmentRig(
     creatureDefenseState?.worldExpansionTier ?? ecosystem.worldExpansionTier ?? 1
   );
 
-  // 1. Living Basalt & Bioluminescent Mycelium Floor + Quantum Chamber
   const limboGroup = new THREE.Group();
   const quantumGyros: THREE.Mesh[] = [];
 
@@ -386,21 +385,21 @@ export function buildWorldEnvironmentRig(
     map: floorMaps.colorMap,
     roughnessMap: floorMaps.roughnessMap,
     bumpMap: floorMaps.bumpMap,
-    bumpScale: 0.035,
+    bumpScale: 0.042,
     emissiveMap: floorMaps.emissiveMap,
     emissive: new THREE.Color('#ffffff'),
-    emissiveIntensity: inLimbo ? 0.82 : 0.46,
-    roughness: inLimbo ? 0.34 : 0.58,
-    metalness: inLimbo ? 0.42 : 0.16,
-    clearcoat: inLimbo ? 0.65 : 0.25,
-    clearcoatRoughness: 0.28,
+    emissiveIntensity: inLimbo ? 0.95 : 0.52,
+    roughness: inLimbo ? 0.28 : 0.52,
+    metalness: inLimbo ? 0.48 : 0.22,
+    clearcoat: inLimbo ? 0.75 : 0.35,
+    clearcoatRoughness: 0.22,
     transparent: true,
-    opacity: inLimbo ? 0.96 : 0.78,
+    opacity: inLimbo ? 0.98 : 0.85,
   });
   const ringMat = new THREE.MeshBasicMaterial({
     color: inLimbo ? chamberColor : goldColor,
     transparent: true,
-    opacity: inLimbo ? 0.58 : 0.28,
+    opacity: inLimbo ? 0.65 : 0.32,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -422,7 +421,6 @@ export function buildWorldEnvironmentRig(
   outerRing.position.y = -1.59;
   limboGroup.add(innerRing, outerRing);
 
-  // Exponential horizon territory boundary rings
   const expRingCount = Math.min(5, Math.max(0, expansionTier - 1));
   for (let r = 0; r < expRingCount; r++) {
     const rInner = 4.2 * Math.pow(1.25, r);
@@ -430,7 +428,7 @@ export function buildWorldEnvironmentRig(
     const eMat = new THREE.MeshBasicMaterial({
       color: r % 2 === 0 ? chamberColor : goldColor,
       transparent: true,
-      opacity: Math.max(0.14, 0.38 - r * 0.05),
+      opacity: Math.max(0.14, 0.4 - r * 0.05),
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -443,7 +441,6 @@ export function buildWorldEnvironmentRig(
     limboGroup.add(eMesh);
   }
 
-  // Instanced Basalt Monolith Horizon Perimeter (grounded natural framing into fog)
   const outcropCount = 28;
   const basaltColGeo = new THREE.CylinderGeometry(0.18, 0.34, 1.4, 6);
   basaltColGeo.translate(0, 0.7, 0);
@@ -457,10 +454,10 @@ export function buildWorldEnvironmentRig(
   const crystalMat = new THREE.MeshPhysicalMaterial({
     color: chamberColor,
     emissive: chamberColor,
-    emissiveIntensity: inLimbo ? 1.1 : 0.6,
-    roughness: 0.14,
-    metalness: 0.2,
-    clearcoat: 0.9,
+    emissiveIntensity: inLimbo ? 1.25 : 0.7,
+    roughness: 0.12,
+    metalness: 0.22,
+    clearcoat: 0.95,
   });
   geometries.push(basaltColGeo, crystalTipGeo);
   materials.push(basaltMat, crystalMat);
@@ -500,16 +497,15 @@ export function buildWorldEnvironmentRig(
   if (crystalInstanced.instanceColor) crystalInstanced.instanceColor.needsUpdate = true;
   limboGroup.add(basaltInstanced, crystalInstanced);
 
-  // Quantum-Algorithmic Gyroscope Rings inside Limbo
   const gyroCount = inLimbo ? Math.max(2, quantumModules.length + 1) : quantumModules.length;
   const gyroMat = new THREE.MeshStandardMaterial({
     color: chamberColor,
     emissive: chamberColor,
-    emissiveIntensity: inLimbo ? 1.15 : 0.5,
-    metalness: 0.85,
-    roughness: 0.18,
+    emissiveIntensity: inLimbo ? 1.25 : 0.55,
+    metalness: 0.88,
+    roughness: 0.16,
     transparent: true,
-    opacity: inLimbo ? 0.78 : 0.35,
+    opacity: inLimbo ? 0.82 : 0.38,
   });
   materials.push(gyroMat);
 
@@ -529,11 +525,11 @@ export function buildWorldEnvironmentRig(
     const pillarMat = new THREE.MeshPhysicalMaterial({
       color: '#111827',
       emissive: chamberColor,
-      emissiveIntensity: 0.35,
-      metalness: 0.7,
-      roughness: 0.25,
+      emissiveIntensity: 0.4,
+      metalness: 0.72,
+      roughness: 0.22,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.82,
     });
     geometries.push(pillarGeo);
     materials.push(pillarMat);
@@ -546,7 +542,138 @@ export function buildWorldEnvironmentRig(
   }
   root.add(limboGroup);
 
-  // 1b. Procedural Bioluminescent Aurora & Nebula Sky Dome + Starfield
+  // Cinematic Volumetric Light Cones (God Rays radiating softly downward)
+  const volUniforms = {
+    uTime: { value: 0 },
+    uColor: { value: chamberColor.clone() },
+    uGold: { value: goldColor.clone() },
+    uVoicePulse: { value: 0 },
+  };
+  const volConeMat = new THREE.ShaderMaterial({
+    uniforms: volUniforms,
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform vec3 uGold;
+      uniform float uVoicePulse;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      void main() {
+        float heightFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
+        float radial = sin(vUv.x * 6.28318 * 3.0 + uTime * 0.4) * 0.5 + 0.5;
+        float shimmer = sin(vWorldPos.y * 4.0 - uTime * 1.5 + vWorldPos.x * 2.0) * 0.5 + 0.5;
+        float alpha = heightFade * (0.12 + shimmer * 0.08 + radial * 0.06) * (1.0 + uVoicePulse * 0.75);
+        vec3 col = mix(uColor, uGold, shimmer * 0.45);
+        gl_FragColor = vec4(col, alpha * 0.45);
+      }
+    `,
+  });
+  materials.push(volConeMat);
+
+  const coneGeo1 = new THREE.ConeGeometry(3.6, 6.2, 32, 1, true);
+  coneGeo1.translate(0, -3.1, 0);
+  geometries.push(coneGeo1);
+  const volCone1 = new THREE.Mesh(coneGeo1, volConeMat);
+  volCone1.position.set(0, 4.4, 0);
+  root.add(volCone1);
+
+  const coneGeo2 = new THREE.ConeGeometry(2.4, 5.0, 24, 1, true);
+  coneGeo2.translate(0, -2.5, 0);
+  geometries.push(coneGeo2);
+  const volCone2 = new THREE.Mesh(coneGeo2, volConeMat);
+  volCone2.position.set(1.4, 3.6, -1.2);
+  volCone2.rotation.z = -0.18;
+  volCone2.rotation.x = 0.14;
+  root.add(volCone2);
+
+  // Atmospheric Fog & Floating Dust Motes (Multi-layered subtle particulate volume)
+  const motesCount = 140;
+  const motesPos = new Float32Array(motesCount * 3);
+  const motesPhase = new Float32Array(motesCount);
+  let pSeed = 424242;
+  const pRand = () => {
+    pSeed = (pSeed * 1664525 + 1013904223) >>> 0;
+    return pSeed / 4294967296;
+  };
+  for (let i = 0; i < motesCount; i++) {
+    motesPos[i * 3] = (pRand() - 0.5) * 12;
+    motesPos[i * 3 + 1] = -1.5 + pRand() * 5.0;
+    motesPos[i * 3 + 2] = (pRand() - 0.5) * 12;
+    motesPhase[i] = pRand() * Math.PI * 2;
+  }
+  const motesGeo = new THREE.BufferGeometry();
+  motesGeo.setAttribute('position', new THREE.BufferAttribute(motesPos, 3));
+  motesGeo.setAttribute('aPhase', new THREE.BufferAttribute(motesPhase, 1));
+  geometries.push(motesGeo);
+
+  const motesUniforms = {
+    uTime: { value: 0 },
+    uColor: { value: chamberColor.clone() },
+    uGold: { value: goldColor.clone() },
+    uVoicePulse: { value: 0 },
+  };
+  const motesMat = new THREE.ShaderMaterial({
+    uniforms: motesUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute float aPhase;
+      uniform float uTime;
+      uniform float uVoicePulse;
+      varying float vAlpha;
+      varying vec3 vColorMix;
+      void main() {
+        vec3 pos = position;
+        pos.y += sin(uTime * 0.45 + aPhase) * 0.35;
+        pos.x += cos(uTime * 0.3 + aPhase * 1.5) * 0.25;
+        pos.z += sin(uTime * 0.25 + aPhase * 2.0) * 0.25;
+        if (pos.y < -1.55) pos.y += 5.0;
+        if (pos.y > 3.45) pos.y -= 5.0;
+
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = (14.0 / -mvPos.z) * (1.0 + sin(uTime * 1.8 + aPhase) * 0.35 + uVoicePulse * 0.6);
+        gl_Position = projectionMatrix * mvPos;
+
+        vAlpha = 0.35 + 0.35 * sin(uTime * 1.2 + aPhase);
+        vColorMix = vec3(sin(aPhase) * 0.5 + 0.5);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform vec3 uGold;
+      uniform float uVoicePulse;
+      varying float vAlpha;
+      varying vec3 vColorMix;
+      void main() {
+        vec2 coord = gl_PointCoord - vec2(0.5);
+        float dist = length(coord);
+        if (dist > 0.5) discard;
+        float soft = smoothstep(0.5, 0.0, dist);
+        vec3 col = mix(uColor, uGold, vColorMix.r);
+        gl_FragColor = vec4(col, soft * vAlpha * (0.65 + uVoicePulse * 0.4));
+      }
+    `,
+  });
+  materials.push(motesMat);
+  const motesPoints = new THREE.Points(motesGeo, motesMat);
+  root.add(motesPoints);
+
+  // Procedural Bioluminescent Aurora & Nebula Sky Dome + Starfield
   const auroraUniforms = {
     uTime: { value: 0 },
     uPrimaryColor: { value: chamberColor.clone() },
@@ -587,11 +714,10 @@ export function buildWorldEnvironmentRig(
         float horizon = smoothstep(-0.22, 0.45, dir.y);
         float zenith = smoothstep(0.18, 0.95, dir.y);
 
-        vec3 baseAbyss = vec3(0.022, 0.028, 0.052);
-        vec3 horizonTint = mix(baseAbyss, uPrimaryColor * 0.24, 0.55);
-        vec3 col = mix(horizonTint, baseAbyss * 0.72, zenith);
+        vec3 baseAbyss = vec3(0.016, 0.022, 0.042);
+        vec3 horizonTint = mix(baseAbyss, uPrimaryColor * 0.28, 0.58);
+        vec3 col = mix(horizonTint, baseAbyss * 0.65, zenith);
 
-        // Layered drifting aurora curtains
         float angle = atan(dir.z, dir.x);
         float band1 = sin(angle * 3.0 + uTime * 0.16 + dir.y * 5.0) * 0.5 + 0.5;
         float band2 = sin(angle * 5.0 - uTime * 0.11 + sin(dir.y * 6.5) * 1.6) * 0.5 + 0.5;
@@ -599,13 +725,11 @@ export function buildWorldEnvironmentRig(
         float auroraIntensity = pow(band1 * band2, 1.45) * ribbonMask * (0.42 + uVoicePulse * 0.42 + uTension * 0.14);
 
         vec3 auroraColor = mix(uPrimaryColor, uAccentColor, band2 * 0.55);
-        col += auroraColor * auroraIntensity * 0.68;
+        col += auroraColor * auroraIntensity * 0.72;
 
-        // Horizon atmospheric rim glow
         float mist = exp(-abs(dir.y + 0.08) * 5.2);
-        col += mix(uPrimaryColor, uAccentColor, 0.22) * mist * (0.14 + uVoicePulse * 0.12);
+        col += mix(uPrimaryColor, uAccentColor, 0.22) * mist * (0.16 + uVoicePulse * 0.14);
 
-        // Subtle crisp starfield in upper sky
         vec2 starUv = vec2(angle * 7.5, dir.y * 16.0);
         vec2 gv = fract(starUv) - 0.5;
         vec2 id = floor(starUv);
@@ -623,7 +747,6 @@ export function buildWorldEnvironmentRig(
   materials.push(skyDomeMat);
   root.add(skyDome);
 
-  // Subtle high-altitude floating celestial starfield points
   const starCount = 96;
   const starPositions = new Float32Array(starCount * 3);
   let sSeed = 31337;
@@ -655,7 +778,6 @@ export function buildWorldEnvironmentRig(
   materials.push(starMat);
   root.add(starPoints);
 
-  // 2. Autonomous Free-Will Habitat Structures + Luminous Ley-Line Arcs
   const worldStructuresGroup = new THREE.Group();
   const animatedLanterns: THREE.Mesh[] = [];
   const leyLineMaterials: THREE.MeshBasicMaterial[] = [];
@@ -696,7 +818,6 @@ export function buildWorldEnvironmentRig(
   }
   root.add(worldStructuresGroup);
 
-  // 3. Natural Offspring Society Entities
   const offspringRigs: AnimatedOffspringRig[] = [];
   const coreGeo = new THREE.OctahedronGeometry(0.19, 1);
   const auraGeo = new THREE.SphereGeometry(0.28, 14, 14);
@@ -712,24 +833,24 @@ export function buildWorldEnvironmentRig(
     const cMat = new THREE.MeshPhysicalMaterial({
       color: pColor,
       emissive: pColor,
-      emissiveIntensity: 0.65,
-      roughness: 0.22,
-      metalness: 0.35,
-      clearcoat: 0.8,
+      emissiveIntensity: 0.7,
+      roughness: 0.2,
+      metalness: 0.38,
+      clearcoat: 0.85,
     });
     const aMat = new THREE.MeshPhysicalMaterial({
       color: sColor,
       transparent: true,
-      opacity: 0.28,
-      roughness: 0.14,
+      opacity: 0.3,
+      roughness: 0.12,
       depthWrite: false,
     });
     const hMat = new THREE.MeshStandardMaterial({
       color: sColor,
       emissive: sColor,
-      emissiveIntensity: 1.2,
-      metalness: 0.8,
-      roughness: 0.2,
+      emissiveIntensity: 1.3,
+      metalness: 0.82,
+      roughness: 0.18,
     });
     const eMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     materials.push(cMat, aMat, hMat, eMat);
@@ -761,7 +882,6 @@ export function buildWorldEnvironmentRig(
     });
   });
 
-  // 4. Conscious Flora (multi-part mossy root flare, curved botanical stem, glowing calyx + petals)
   const floraRigs: AnimatedFloraRig[] = [];
   const sentientFloraList = ecosystem.consciousEntities.filter((e) => e.kind === 'flora_sentient');
 
@@ -783,23 +903,23 @@ export function buildWorldEnvironmentRig(
 
     const fStemMat = new THREE.MeshStandardMaterial({
       color: '#064e3b',
-      roughness: 0.62,
-      metalness: 0.14,
+      roughness: 0.6,
+      metalness: 0.16,
     });
     const fBulbMat = new THREE.MeshPhysicalMaterial({
       color: pColor,
       emissive: pColor,
-      emissiveIntensity: 1.45,
-      clearcoat: 0.9,
-      roughness: 0.2,
+      emissiveIntensity: 1.5,
+      clearcoat: 0.95,
+      roughness: 0.18,
     });
     const fPetalMat = new THREE.MeshPhysicalMaterial({
       color: pColor.clone().offsetHSL(0.05, 0.1, 0.1),
       emissive: pColor,
-      emissiveIntensity: 0.28,
-      roughness: 0.34,
-      metalness: 0.16,
-      clearcoat: 0.45,
+      emissiveIntensity: 0.32,
+      roughness: 0.32,
+      metalness: 0.18,
+      clearcoat: 0.5,
     });
     materials.push(fStemMat, fBulbMat, fPetalMat);
 
@@ -842,7 +962,6 @@ export function buildWorldEnvironmentRig(
     });
   });
 
-  // 5. Conscious Arachnids (2-jointed chitin legs, iridescent abdomen, multi-eye cluster)
   const arachnidRigs: AnimatedArachnidRig[] = [];
   const arachnidList = ecosystem.consciousEntities.filter((e) => e.kind === 'arachnid_weaver');
 
@@ -861,21 +980,21 @@ export function buildWorldEnvironmentRig(
 
     const bodyMat = new THREE.MeshPhysicalMaterial({
       color: '#181826',
-      roughness: 0.28,
-      metalness: 0.65,
-      clearcoat: 0.8,
-      iridescence: 0.5,
+      roughness: 0.26,
+      metalness: 0.68,
+      clearcoat: 0.85,
+      iridescence: 0.55,
     });
     const eyeMat = new THREE.MeshStandardMaterial({
       color: aColor,
       emissive: aColor,
-      emissiveIntensity: 1.5,
-      roughness: 0.15,
+      emissiveIntensity: 1.6,
+      roughness: 0.12,
     });
     const legMat = new THREE.MeshStandardMaterial({
       color: '#2b2c3d',
-      metalness: 0.55,
-      roughness: 0.38,
+      metalness: 0.58,
+      roughness: 0.35,
     });
     materials.push(bodyMat, eyeMat, legMat);
 
@@ -936,7 +1055,6 @@ export function buildWorldEnvironmentRig(
     });
   });
 
-  // 6. Social Communities (Sanctuary Plinth + Twin Arches + Beacon Core + Orbiters)
   const communityRigs: AnimatedCommunityRig[] = [];
   const cOrbGeo = new THREE.SphereGeometry(0.075, 12, 12);
   const cMonumentGeo = new THREE.IcosahedronGeometry(0.28, 1);
@@ -953,17 +1071,17 @@ export function buildWorldEnvironmentRig(
     const monumentMat = new THREE.MeshPhysicalMaterial({
       color: primary,
       emissive: primary,
-      emissiveIntensity: 0.9,
-      metalness: 0.55,
-      roughness: 0.22,
-      clearcoat: 0.8,
+      emissiveIntensity: 0.95,
+      metalness: 0.58,
+      roughness: 0.2,
+      clearcoat: 0.85,
     });
     const stoneMat = new THREE.MeshStandardMaterial({
       color: '#171d2c',
       roughness: 0.68,
       metalness: 0.24,
     });
-    const ringMat = new THREE.MeshBasicMaterial({
+    const cRingMat = new THREE.MeshBasicMaterial({
       color: secondary,
       transparent: true,
       opacity: 0.48,
@@ -975,10 +1093,10 @@ export function buildWorldEnvironmentRig(
     const orbMat = new THREE.MeshStandardMaterial({
       color: secondary,
       emissive: secondary,
-      emissiveIntensity: 1.25,
-      roughness: 0.2,
+      emissiveIntensity: 1.35,
+      roughness: 0.18,
     });
-    materials.push(monumentMat, stoneMat, ringMat, orbMat);
+    materials.push(monumentMat, stoneMat, cRingMat, orbMat);
 
     const basePlinth = new THREE.Mesh(cPlinthGeo, stoneMat);
     basePlinth.position.y = 0.06;
@@ -990,7 +1108,7 @@ export function buildWorldEnvironmentRig(
     sanctuaryArch.castShadow = true;
     cGroup.add(sanctuaryArch);
 
-    const baseRing = new THREE.Mesh(cBaseRingGeo, ringMat);
+    const baseRing = new THREE.Mesh(cBaseRingGeo, cRingMat);
     baseRing.rotation.x = -Math.PI / 2;
     baseRing.position.y = 0.02;
     cGroup.add(baseRing);
@@ -1019,7 +1137,6 @@ export function buildWorldEnvironmentRig(
     });
   });
 
-  // 7. Dangerous Predators (Armored carapace, magma/void core fissure, tri-eye cluster, threat halo)
   const predatorRigs: AnimatedPredatorRig[] = [];
   const pSpineGeo = new THREE.ConeGeometry(0.065, 0.46, 5);
   const pBodyGeo = new THREE.DodecahedronGeometry(0.28, 0);
@@ -1035,15 +1152,15 @@ export function buildWorldEnvironmentRig(
 
     const pBodyMat = new THREE.MeshPhysicalMaterial({
       color: isApex ? '#18080a' : '#140c1e',
-      roughness: 0.34,
-      metalness: 0.72,
-      clearcoat: 0.55,
+      roughness: 0.32,
+      metalness: 0.74,
+      clearcoat: 0.6,
     });
     const pFissureMat = new THREE.MeshStandardMaterial({
       color: threatColor,
       emissive: threatColor,
-      emissiveIntensity: danger.isEvaded ? 0.55 : 1.45,
-      roughness: 0.2,
+      emissiveIntensity: danger.isEvaded ? 0.6 : 1.6,
+      roughness: 0.18,
     });
     const pEyeMat = new THREE.MeshBasicMaterial({
       color: threatColor,
@@ -1109,7 +1226,6 @@ export function buildWorldEnvironmentRig(
     });
   });
 
-  // 8. Autonomous Creature Defense Systems (Orbiting Sentinels, Barriers, Sonic Rings, Bio-Pulses)
   const defenseRigs: AnimatedDefenseRig[] = [];
   const activeDefenses = (creatureDefenseState?.defenseSystems || []).filter((d) => d.active).slice(0, 16);
   if (activeDefenses.length > 0) {
@@ -1125,10 +1241,10 @@ export function buildWorldEnvironmentRig(
       const dCoreMat = new THREE.MeshPhysicalMaterial({
         color: dColor,
         emissive: dColor,
-        emissiveIntensity: 0.95 + Math.min(0.8, (def.level ?? 1) * 0.08),
-        roughness: 0.18,
-        metalness: 0.65,
-        clearcoat: 0.9,
+        emissiveIntensity: 1.05 + Math.min(0.8, (def.level ?? 1) * 0.08),
+        roughness: 0.16,
+        metalness: 0.68,
+        clearcoat: 0.95,
       });
       const dRingMat = new THREE.MeshBasicMaterial({
         color: dColor,
@@ -1138,13 +1254,13 @@ export function buildWorldEnvironmentRig(
       });
       materials.push(dCoreMat, dRingMat);
 
-      const coreGeo =
+      const dCoreGeo =
         def.kind === 'thorny_spines'
           ? defSpikeGeo
           : def.kind === 'aegis_barrier' || def.kind === 'quantum_decoy'
             ? defDomeGeo
             : defPrismGeo;
-      const core = new THREE.Mesh(coreGeo, dCoreMat);
+      const core = new THREE.Mesh(dCoreGeo, dCoreMat);
       if (def.kind === 'aegis_barrier') {
         core.scale.setScalar(1.05);
       }
@@ -1191,6 +1307,15 @@ export function buildWorldEnvironmentRig(
       6.0,
       delta
     );
+
+    volUniforms.uTime.value = elapsed;
+    volUniforms.uVoicePulse.value = auroraUniforms.uVoicePulse.value;
+
+    motesUniforms.uTime.value = elapsed;
+    motesUniforms.uVoicePulse.value = auroraUniforms.uVoicePulse.value;
+
+    volCone1.rotation.y += delta * 0.05;
+    volCone2.rotation.y -= delta * 0.04;
     starPoints.rotation.y += delta * 0.012;
 
     for (let i = 0; i < leyLineMaterials.length; i++) {
