@@ -6,6 +6,164 @@ export interface AcousticMetrics {
 }
 
 /**
+ * Singleton Audio Infrastructure to eliminate resource thrashing, enforce mobile battery saving,
+ * provide procedural subtle algorithmic reverb, spatial HRTF panning, and strict gesture-based resumption.
+ */
+class SpatialAudioEngine {
+  private static instance: SpatialAudioEngine | null = null;
+  public ctx: AudioContext | null = null;
+  public masterGain: GainNode | null = null;
+  public limiter: DynamicsCompressorNode | null = null;
+  public convolver: ConvolverNode | null = null;
+  public reverbSend: GainNode | null = null;
+  private hasUserInteracted = false;
+  private activeNodesCount = 0;
+  private readonly MAX_ACTIVE_VOICES = 12;
+
+  private constructor() {
+    if (typeof window === 'undefined') return;
+
+    const setupUserGestureUnlock = () => {
+      const unlock = () => {
+        this.hasUserInteracted = true;
+        this.ensureContext();
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+        window.removeEventListener('touchstart', unlock);
+      };
+      window.addEventListener('pointerdown', unlock, { passive: true });
+      window.addEventListener('keydown', unlock, { passive: true });
+      window.addEventListener('touchstart', unlock, { passive: true });
+    };
+
+    setupUserGestureUnlock();
+
+    // Mobile battery optimization: Suspend/Resume when tab visibility changes
+    document.addEventListener('visibilitychange', () => {
+      if (!this.ctx) return;
+      if (document.hidden) {
+        if (this.ctx.state === 'running') {
+          this.ctx.suspend().catch(() => {});
+        }
+      } else {
+        if (this.ctx.state === 'suspended' && this.hasUserInteracted) {
+          this.ctx.resume().catch(() => {});
+        }
+      }
+    });
+  }
+
+  public static getInstance(): SpatialAudioEngine {
+    if (!SpatialAudioEngine.instance) {
+      SpatialAudioEngine.instance = new SpatialAudioEngine();
+    }
+    return SpatialAudioEngine.instance;
+  }
+
+  public ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
+
+      // Dynamics limiter for cinematic ceiling protection and non-fatiguing mix
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.setValueAtTime(-12, this.ctx.currentTime);
+      this.limiter.knee.setValueAtTime(8, this.ctx.currentTime);
+      this.limiter.ratio.setValueAtTime(14, this.ctx.currentTime);
+      this.limiter.attack.setValueAtTime(0.003, this.ctx.currentTime);
+      this.limiter.release.setValueAtTime(0.12, this.ctx.currentTime);
+
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(0.85, this.ctx.currentTime);
+
+      // Lightweight Procedural Algorithmic Reverb Impulse (Synthetic subtle ethereal chamber)
+      this.buildProceduralReverb(this.ctx);
+
+      this.masterGain.connect(this.limiter);
+      this.limiter.connect(this.ctx.destination);
+    }
+
+    if (this.ctx.state === 'suspended' && this.hasUserInteracted) {
+      this.ctx.resume().catch(() => {});
+    }
+
+    return this.ctx;
+  }
+
+  private buildProceduralReverb(ctx: AudioContext): void {
+    const rate = ctx.sampleRate;
+    const length = Math.floor(rate * 1.8); // 1.8s decay
+    const impulse = ctx.createBuffer(2, length, rate);
+    const left = impulse.getChannelData(0);
+    const right = impulse.getChannelData(1);
+    const decay = 3.6;
+
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const env = Math.exp(-t * decay);
+      // Soft diffuse velvet noise
+      left[i] = ((Math.random() * 2 - 1) * 0.7 + (Math.random() * 2 - 1) * 0.3) * env;
+      right[i] = ((Math.random() * 2 - 1) * 0.7 + (Math.random() * 2 - 1) * 0.3) * env;
+    }
+
+    this.convolver = ctx.createConvolver();
+    this.convolver.buffer = impulse;
+
+    this.reverbSend = ctx.createGain();
+    this.reverbSend.gain.setValueAtTime(0.24, ctx.currentTime);
+
+    const reverbFilter = ctx.createBiquadFilter();
+    reverbFilter.type = 'lowpass';
+    reverbFilter.frequency.setValueAtTime(3200, ctx.currentTime);
+
+    this.reverbSend.connect(reverbFilter);
+    reverbFilter.connect(this.convolver);
+    this.convolver.connect(this.masterGain!);
+  }
+
+  public canAllocateVoice(): boolean {
+    return this.activeNodesCount < this.MAX_ACTIVE_VOICES;
+  }
+
+  public registerVoice(): void {
+    this.activeNodesCount++;
+  }
+
+  public releaseVoice(): void {
+    this.activeNodesCount = Math.max(0, this.activeNodesCount - 1);
+  }
+
+  public createPanner(x = 0, y = 0, z = -1): PannerNode | null {
+    if (!this.ctx) return null;
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = 1.0;
+    panner.maxDistance = 100.0;
+    panner.rolloffFactor = 1.2;
+    panner.coneInnerAngle = 360;
+
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(x, this.ctx.currentTime);
+      panner.positionY.setValueAtTime(y, this.ctx.currentTime);
+      panner.positionZ.setValueAtTime(z, this.ctx.currentTime);
+    } else {
+      panner.setPosition(x, y, z);
+    }
+
+    return panner;
+  }
+}
+
+/**
  * Returns the best supported audio MIME type for MediaRecorder in the current browser.
  */
 export function getSupportedAudioMimeType(): string {
@@ -119,34 +277,70 @@ export async function computeAcousticMetrics(blob: Blob): Promise<AcousticMetric
 /**
  * Plays a gentle, non-intrusive procedural harmonic chime via Web Audio API
  * during the Homúnculo birth or evolutionary milestone transitions.
+ * Enhanced with HRTF 3D spatial positioning and algorithmic chamber diffusion.
  */
 export function playGenesisResonance(frequencyBase = 220): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const engine = SpatialAudioEngine.getInstance();
+    const ctx = engine.ensureContext();
+    if (!ctx || !engine.masterGain || !engine.canAllocateVoice()) return;
+
+    engine.registerVoice();
     const now = ctx.currentTime;
 
-    const freqs = [frequencyBase, frequencyBase * 1.5, frequencyBase * 2.0];
+    const panner = engine.createPanner(0, 0.4, -1.2);
+    const voiceMixer = ctx.createGain();
+    voiceMixer.gain.setValueAtTime(1, now);
+
+    if (panner) {
+      voiceMixer.connect(panner);
+      panner.connect(engine.masterGain);
+    } else {
+      voiceMixer.connect(engine.masterGain);
+    }
+
+    if (engine.reverbSend) {
+      const revSub = ctx.createGain();
+      revSub.gain.setValueAtTime(0.35, now);
+      voiceMixer.connect(revSub);
+      revSub.connect(engine.reverbSend);
+    }
+
+    const freqs = [frequencyBase, frequencyBase * 1.5, frequencyBase * 2.0, frequencyBase * 2.76];
     freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = idx === 1 ? 'triangle' : 'sine';
+      osc.type = idx === 1 ? 'triangle' : idx === 3 ? 'sine' : 'sine';
       osc.frequency.setValueAtTime(f, now);
 
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.045 / (idx + 1), now + 0.35 + idx * 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.6);
+      gain.gain.setValueAtTime(0.00001, now);
+      gain.gain.exponentialRampToValueAtTime(0.038 / (idx + 1), now + 0.3 + idx * 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.00001, now + 2.7);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.08);
-      osc.stop(now + 2.8);
+      gain.connect(voiceMixer);
+      osc.start(now + idx * 0.07);
+      osc.stop(now + 2.85);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
     });
 
     setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 3200);
+      engine.releaseVoice();
+      try {
+        voiceMixer.disconnect();
+        if (panner) panner.disconnect();
+      } catch {
+        // cleanup safe
+      }
+    }, 3100);
   } catch {
     // Ignore audio context restriction errors
   }
@@ -164,8 +358,8 @@ let lastSoundArchetype: CreatureSoundArchetype | null = null;
 
 /**
  * Generates an unscripted, non-repetitive living creature vocalization via Web Audio API.
- * Every invocation selects a different archetype, randomized pitch contour, harmonic spacing,
- * filter sweep, and vibrato rate modulated by emotional valence and ecosystem tension.
+ * Modulated by emotional valence and ecosystem tension, equipped with HRTF spatial placement,
+ * procedural warm sub-harmonics and light reverberation.
  */
 export function playCreatureDistinctSound(options?: {
   valence?: number;
@@ -173,10 +367,11 @@ export function playCreatureDistinctSound(options?: {
   volume?: number;
 }): void {
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    const engine = SpatialAudioEngine.getInstance();
+    const ctx = engine.ensureContext();
+    if (!ctx || !engine.masterGain || !engine.canAllocateVoice()) return;
+
+    engine.registerVoice();
 
     const valence = Math.max(-1, Math.min(1, options?.valence ?? 0));
     const tension = Math.max(0, Math.min(100, options?.tension ?? 40));
@@ -194,20 +389,37 @@ export function playCreatureDistinctSound(options?: {
     const chosen = candidates[Math.floor(Math.random() * candidates.length)] || 'biolum_chime';
     lastSoundArchetype = chosen;
 
-    const ctx = new AudioCtx();
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
     const now = ctx.currentTime;
+
+    // Organic HRTF 3D positioning subtly shifting per vocalization
+    const panX = (Math.random() - 0.5) * 1.6;
+    const panY = -0.2 + (valence * 0.4) + (Math.random() * 0.3);
+    const panZ = -0.8 - Math.random() * 0.6;
+    const panner = engine.createPanner(panX, panY, panZ);
+
     const masterFilter = ctx.createBiquadFilter();
     masterFilter.type = 'lowpass';
     masterFilter.frequency.setValueAtTime(1600 + valence * 500, now);
-    masterFilter.Q.setValueAtTime(2.5 + (tension / 100) * 3.5, now);
+    masterFilter.Q.setValueAtTime(2.2 + (tension / 100) * 3.0, now);
 
     const masterGain = ctx.createGain();
     masterGain.gain.setValueAtTime(1, now);
+
     masterFilter.connect(masterGain);
-    masterGain.connect(ctx.destination);
+
+    if (panner) {
+      masterGain.connect(panner);
+      panner.connect(engine.masterGain);
+    } else {
+      masterGain.connect(engine.masterGain);
+    }
+
+    if (engine.reverbSend) {
+      const reverbTap = ctx.createGain();
+      reverbTap.gain.setValueAtTime(0.2, now);
+      masterGain.connect(reverbTap);
+      reverbTap.connect(engine.reverbSend);
+    }
 
     let totalDurationMs = 1500;
     const pitchShift = 1 + valence * 0.16 + (Math.random() - 0.5) * 0.22;
@@ -232,6 +444,15 @@ export function playCreatureDistinctSound(options?: {
         g.connect(masterFilter);
         osc.start(start);
         osc.stop(start + dur + 0.05);
+
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+            // ignore
+          }
+        };
       }
       totalDurationMs = 1600;
     } else if (chosen === 'abyssal_sigh') {
@@ -258,6 +479,15 @@ export function playCreatureDistinctSound(options?: {
         g.connect(masterFilter);
         osc.start(now);
         osc.stop(now + dur + 0.06);
+
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+            // ignore
+          }
+        };
       });
       totalDurationMs = Math.ceil((dur + 0.25) * 1000);
     } else if (chosen === 'curious_chirp') {
@@ -279,6 +509,15 @@ export function playCreatureDistinctSound(options?: {
         g.connect(masterFilter);
         osc.start(start);
         osc.stop(start + dur + 0.04);
+
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+            // ignore
+          }
+        };
       }
       totalDurationMs = 1100;
     } else if (chosen === 'quantum_warble') {
@@ -313,6 +552,18 @@ export function playCreatureDistinctSound(options?: {
       carrier.start(now);
       lfo.stop(now + dur + 0.05);
       carrier.stop(now + dur + 0.05);
+
+      carrier.onended = () => {
+        try {
+          carrier.disconnect();
+          lfo.disconnect();
+          lfoGain.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
       totalDurationMs = Math.ceil((dur + 0.25) * 1000);
     } else if (chosen === 'purr_hum') {
       const dur = 0.75 + Math.random() * 0.5;
@@ -337,6 +588,17 @@ export function playCreatureDistinctSound(options?: {
       osc2.start(now);
       osc1.stop(now + dur + 0.05);
       osc2.stop(now + dur + 0.05);
+
+      osc1.onended = () => {
+        try {
+          osc1.disconnect();
+          osc2.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
       totalDurationMs = Math.ceil((dur + 0.25) * 1000);
     } else {
       // whisper_spark: filtered micro-texture + soft overtone ping
@@ -367,14 +629,151 @@ export function playCreatureDistinctSound(options?: {
       osc.start(now);
       mod.stop(now + dur + 0.05);
       osc.stop(now + dur + 0.05);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          mod.disconnect();
+          modGain.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
       totalDurationMs = Math.ceil((dur + 0.2) * 1000);
     }
 
     setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, totalDurationMs);
+      engine.releaseVoice();
+      try {
+        masterFilter.disconnect();
+        masterGain.disconnect();
+        if (panner) panner.disconnect();
+      } catch {
+        // ignore
+      }
+    }, totalDurationMs + 100);
   } catch {
     // Ignore autoplay/WebAudio restrictions
+  }
+}
+
+/**
+ * Procedural biological pulse: simulates gentle organic heartbeat and breathing rhythm
+ * spatially located near the core of the entity, synchronized with procedural animations.
+ */
+export function playBiometricPulse(intensity = 1.0, isHeartbeat = true): void {
+  try {
+    const engine = SpatialAudioEngine.getInstance();
+    const ctx = engine.ensureContext();
+    if (!ctx || !engine.masterGain || !engine.canAllocateVoice()) return;
+
+    engine.registerVoice();
+    const now = ctx.currentTime;
+    const panner = engine.createPanner(0, -0.15, -0.6);
+
+    const busGain = ctx.createGain();
+    busGain.gain.setValueAtTime(1, now);
+
+    if (panner) {
+      busGain.connect(panner);
+      panner.connect(engine.masterGain);
+    } else {
+      busGain.connect(engine.masterGain);
+    }
+
+    if (isHeartbeat) {
+      // Sub-bass double thud (Lub-Dub)
+      const baseFreq = 54 + intensity * 8;
+      const firstHit = now;
+      const secondHit = now + 0.18;
+
+      [firstHit, secondHit].forEach((hitTime, idx) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseFreq * (idx === 0 ? 1 : 0.88), hitTime);
+        osc.frequency.exponentialRampToValueAtTime(28, hitTime + 0.16);
+
+        const peak = 0.045 * (idx === 0 ? 1 : 0.6) * Math.min(intensity, 1.4);
+        g.gain.setValueAtTime(0.0001, hitTime);
+        g.gain.exponentialRampToValueAtTime(peak, hitTime + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, hitTime + 0.16);
+
+        osc.connect(g);
+        g.connect(busGain);
+        osc.start(hitTime);
+        osc.stop(hitTime + 0.18);
+
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      });
+
+      setTimeout(() => {
+        engine.releaseVoice();
+        try {
+          busGain.disconnect();
+          if (panner) panner.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 500);
+    } else {
+      // Warm ethereal respiration swell
+      const breathDur = 2.4;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(180, now);
+      filter.frequency.exponentialRampToValueAtTime(380, now + breathDur * 0.45);
+      filter.frequency.exponentialRampToValueAtTime(140, now + breathDur);
+
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(68, now);
+      osc.frequency.exponentialRampToValueAtTime(74, now + breathDur * 0.5);
+      osc.frequency.exponentialRampToValueAtTime(62, now + breathDur);
+
+      g.gain.setValueAtTime(0.00001, now);
+      g.gain.exponentialRampToValueAtTime(0.022 * intensity, now + breathDur * 0.45);
+      g.gain.exponentialRampToValueAtTime(0.00001, now + breathDur);
+
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(busGain);
+
+      osc.start(now);
+      osc.stop(now + breathDur + 0.05);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          filter.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
+      setTimeout(() => {
+        engine.releaseVoice();
+        try {
+          busGain.disconnect();
+          if (panner) panner.disconnect();
+        } catch {
+          // ignore
+        }
+      }, Math.ceil((breathDur + 0.1) * 1000));
+    }
+  } catch {
+    // WebAudio restrictions safe
   }
 }
 

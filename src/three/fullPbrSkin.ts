@@ -48,12 +48,12 @@ function seededRandom(seed: number): () => number {
 
 export function heightCanvasToNormalTex(
   heightCanvas: HTMLCanvasElement,
-  strength = 2.6,
+  strength = 3.2,
   maxAnisotropy = 4
 ): THREE.CanvasTexture {
   const w = heightCanvas.width;
   const h = heightCanvas.height;
-  const srcCtx = heightCanvas.getContext('2d');
+  const srcCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
   if (!srcCtx) {
     throw new Error('No se pudo leer el mapa de altura 2D para generar normales.');
   }
@@ -72,12 +72,12 @@ export function heightCanvasToNormalTex(
   const sample = (x: number, y: number): number => {
     const cx = (x + w) % w;
     const cy = (y + h) % h;
-    return srcData[(cy * w + cx) * 4] * (1 / 255);
+    return srcData[(cy * w + cx) * 4] * 0.00392156862;
   };
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      // 3x3 Sobel normal operator for clean anatomical relief without aliasing
+      // High-definition 3x3 Sobel operator for organic tactile relief
       const tl = sample(x - 1, y - 1);
       const t = sample(x, y - 1);
       const tr = sample(x + 1, y - 1);
@@ -87,12 +87,12 @@ export function heightCanvasToNormalTex(
       const b = sample(x, y + 1);
       const br = sample(x + 1, y + 1);
 
-      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
-      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dX = (tr + 2.0 * r + br - (tl + 2.0 * l + bl)) * strength;
+      const dY = (bl + 2.0 * b + br - (tl + 2.0 * t + tr)) * strength;
       const nx = -dX;
       const ny = -dY;
       const nz = 1.0;
-      const invLen = 1 / (Math.hypot(nx, ny, nz) || 1);
+      const invLen = 1.0 / (Math.hypot(nx, ny, nz) || 1.0);
 
       const idx = (y * w + x) * 4;
       dst[idx] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
@@ -132,7 +132,7 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
   const cCtx = colorCanvas.getContext('2d');
   const rCtx = roughCanvas.getContext('2d');
   const aCtx = aoCanvas.getContext('2d');
-  const hCtx = heightCanvas.getContext('2d');
+  const hCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
   const eCtx = emissiveCanvas.getContext('2d');
 
   if (!cCtx || !rCtx || !aCtx || !hCtx || !eCtx) {
@@ -141,19 +141,23 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
 
   const baseColor = new THREE.Color(opts.primaryColor);
   const secColor = new THREE.Color(opts.secondaryColor);
-  const darkBase = baseColor.clone().multiplyScalar(0.58);
+  const darkBase = baseColor.clone().multiplyScalar(0.48);
+  const dermisColor = baseColor.clone().lerp(new THREE.Color(opts.accentColor), 0.28);
 
-  const bgGrad = cCtx.createLinearGradient(0, 0, size, size);
-  bgGrad.addColorStop(0, `#${baseColor.getHexString()}`);
-  bgGrad.addColorStop(0.55, `#${baseColor.clone().lerp(secColor, 0.16).getHexString()}`);
+  // Background dermal skin layer
+  const bgGrad = cCtx.createRadialGradient(size * 0.5, size * 0.5, size * 0.08, size * 0.5, size * 0.5, size * 0.72);
+  bgGrad.addColorStop(0, `#${dermisColor.getHexString()}`);
+  bgGrad.addColorStop(0.45, `#${baseColor.getHexString()}`);
+  bgGrad.addColorStop(0.85, `#${baseColor.clone().lerp(secColor, 0.24).getHexString()}`);
   bgGrad.addColorStop(1, `#${darkBase.getHexString()}`);
   cCtx.fillStyle = bgGrad;
   cCtx.fillRect(0, 0, size, size);
 
-  rCtx.fillStyle = opts.surface === 'abyssal' ? 'rgb(88,88,88)' : 'rgb(132,132,132)';
+  // Base roughness: organic living tissue balances gloss and diffuse scattering
+  rCtx.fillStyle = opts.surface === 'abyssal' ? 'rgb(62,62,62)' : opts.surface === 'carapace' ? 'rgb(95,95,95)' : 'rgb(112,112,112)';
   rCtx.fillRect(0, 0, size, size);
 
-  aCtx.fillStyle = 'rgb(240,240,240)';
+  aCtx.fillStyle = 'rgb(245,245,245)';
   aCtx.fillRect(0, 0, size, size);
 
   hCtx.fillStyle = 'rgb(128,128,128)';
@@ -162,68 +166,90 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
   eCtx.fillStyle = 'rgb(0,0,0)';
   eCtx.fillRect(0, 0, size, size);
 
-  // 1. Structural anatomical pattern (scales / osteoderms / muscle striations / dermal cellular pores)
+  // Micro epidermal cellular stippling (pores and keratinous micro-structures)
+  const poreCount = Math.floor(size * 2.8);
+  for (let i = 0; i < poreCount; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const pr = (0.5 + rand() * 1.5) * s;
+    const isCavity = rand() > 0.45;
+
+    hCtx.fillStyle = isCavity ? 'rgba(70,70,70,0.35)' : 'rgba(195,195,195,0.32)';
+    hCtx.beginPath();
+    hCtx.arc(px, py, pr, 0, Math.PI * 2);
+    hCtx.fill();
+
+    rCtx.fillStyle = isCavity ? 'rgba(170,170,170,0.38)' : 'rgba(40,40,40,0.28)';
+    rCtx.beginPath();
+    rCtx.arc(px, py, pr * 1.2, 0, Math.PI * 2);
+    rCtx.fill();
+  }
+
+  // 1. Structural anatomical pattern (scales / osteoderms / chitin plates / striations)
   if (opts.surface === 'scales' || opts.surface === 'carapace') {
-    const cols = opts.surface === 'carapace' ? 10 : 16;
-    const rows = opts.surface === 'carapace' ? 10 : 18;
+    const cols = opts.surface === 'carapace' ? 9 : 15;
+    const rows = opts.surface === 'carapace' ? 9 : 17;
     const cellW = size / cols;
     const cellH = size / rows;
 
     for (let row = -1; row <= rows + 1; row++) {
       for (let col = -1; col <= cols + 1; col++) {
-        const x = col * cellW + (row % 2) * (cellW * 0.5) + (rand() - 0.5) * cellW * 0.12;
-        const y = row * cellH + (rand() - 0.5) * cellH * 0.1;
-        const r = cellW * (opts.surface === 'carapace' ? 0.58 : 0.62);
+        const x = col * cellW + (row % 2) * (cellW * 0.5) + (rand() - 0.5) * cellW * 0.14;
+        const y = row * cellH + (rand() - 0.5) * cellH * 0.12;
+        const r = cellW * (opts.surface === 'carapace' ? 0.6 : 0.64);
 
+        // Color border
         cCtx.beginPath();
-        cCtx.arc(x, y, r, 0, Math.PI * 1.15);
+        cCtx.arc(x, y, r, 0, Math.PI * 1.22);
         cCtx.strokeStyle = opts.secondaryColor;
-        cCtx.globalAlpha = 0.38;
-        cCtx.lineWidth = (opts.surface === 'carapace' ? 2.6 : 1.6) * s;
+        cCtx.globalAlpha = 0.42;
+        cCtx.lineWidth = (opts.surface === 'carapace' ? 2.8 : 1.8) * s;
         cCtx.stroke();
 
-        const dome = hCtx.createRadialGradient(x, y - r * 0.12, r * 0.08, x, y, r);
-        dome.addColorStop(0, 'rgb(236,236,236)');
-        dome.addColorStop(0.75, 'rgb(165,165,165)');
-        dome.addColorStop(1, 'rgb(92,92,92)');
+        // 3D elevation dome
+        const dome = hCtx.createRadialGradient(x - r * 0.1, y - r * 0.15, r * 0.05, x, y, r);
+        dome.addColorStop(0, 'rgb(242,242,242)');
+        dome.addColorStop(0.65, 'rgb(172,172,172)');
+        dome.addColorStop(0.92, 'rgb(110,110,110)');
+        dome.addColorStop(1, 'rgb(80,80,80)');
         hCtx.fillStyle = dome;
-        hCtx.globalAlpha = 0.56;
+        hCtx.globalAlpha = opts.surface === 'carapace' ? 0.75 : 0.58;
         hCtx.beginPath();
-        hCtx.arc(x, y, r * 0.9, 0, Math.PI * 2);
+        hCtx.arc(x, y, r * 0.92, 0, Math.PI * 2);
         hCtx.fill();
 
+        // Occlusion in scale crevices
         aCtx.beginPath();
-        aCtx.arc(x, y + 2 * s, r, 0, Math.PI * 1.15);
-        aCtx.strokeStyle = 'rgb(98,98,98)';
-        aCtx.globalAlpha = 0.48;
-        aCtx.lineWidth = 2.2 * s;
+        aCtx.arc(x, y + 2.2 * s, r, 0, Math.PI * 1.22);
+        aCtx.strokeStyle = 'rgb(85,85,85)';
+        aCtx.globalAlpha = 0.54;
+        aCtx.lineWidth = 2.4 * s;
         aCtx.stroke();
 
+        // High gloss center on carapace / damp scale apex
         rCtx.beginPath();
-        rCtx.arc(x, y, r, 0, Math.PI * 1.15);
-        rCtx.strokeStyle = opts.surface === 'carapace' ? 'rgb(84,84,84)' : 'rgb(184,184,184)';
-        rCtx.globalAlpha = 0.36;
-        rCtx.lineWidth = 2 * s;
-        rCtx.stroke();
+        rCtx.arc(x - r * 0.08, y - r * 0.12, r * 0.45, 0, Math.PI * 2);
+        rCtx.fillStyle = opts.surface === 'carapace' ? 'rgba(45,45,45,0.48)' : 'rgba(75,75,75,0.36)';
+        rCtx.fill();
       }
     }
   } else if (opts.surface === 'stripes') {
-    const bandCount = 30;
+    const bandCount = 28;
     for (let i = 0; i < bandCount; i++) {
       const bandY = (i / bandCount) * size;
-      const amp = (6 + rand() * 8) * s;
-      const phase = opts.seed + i * 0.4;
+      const amp = (7 + rand() * 9) * s;
+      const phase = opts.seed + i * 0.42;
       for (const layer of [
-        { ctx: cCtx, style: opts.secondaryColor, alpha: 0.28, lw: 4.5 * s },
-        { ctx: hCtx, style: 'rgb(184,184,184)', alpha: 0.35, lw: 3.8 * s },
-        { ctx: rCtx, style: 'rgb(106,106,106)', alpha: 0.28, lw: 3.5 * s },
+        { ctx: cCtx, style: opts.secondaryColor, alpha: 0.32, lw: 4.8 * s },
+        { ctx: hCtx, style: 'rgb(190,190,190)', alpha: 0.38, lw: 4.0 * s },
+        { ctx: rCtx, style: 'rgb(88,88,88)', alpha: 0.32, lw: 3.8 * s },
       ]) {
         layer.ctx.beginPath();
         layer.ctx.strokeStyle = layer.style;
         layer.ctx.globalAlpha = layer.alpha;
         layer.ctx.lineWidth = layer.lw;
-        for (let x = 0; x <= size; x += Math.round(12 * s)) {
-          const y = bandY + Math.sin((x / size) * Math.PI * 4 + phase) * amp;
+        for (let x = 0; x <= size; x += Math.round(10 * s)) {
+          const y = bandY + Math.sin((x / size) * Math.PI * 4.5 + phase) * amp;
           if (x === 0) layer.ctx.moveTo(x, y);
           else layer.ctx.lineTo(x, y);
         }
@@ -232,53 +258,64 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
     }
   }
 
-  // 2. Multi-octave organic cellular pores & translucent mucosa patches
-  const count = opts.surface === 'carapace' ? 110 : 210;
+  // 2. Translucent mucosa patches and cellular organelles
+  const count = opts.surface === 'carapace' ? 120 : 230;
   for (let i = 0; i < count; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = (4 + rand() * 14) * s;
+    const r = (3.5 + rand() * 15) * s;
 
     const grad = cCtx.createRadialGradient(x, y, 1, x, y, r);
     grad.addColorStop(0, opts.secondaryColor);
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     cCtx.fillStyle = grad;
-    cCtx.globalAlpha = opts.surface === 'abyssal' ? 0.32 : 0.22;
+    cCtx.globalAlpha = opts.surface === 'abyssal' ? 0.35 : 0.24;
     cCtx.beginPath();
     cCtx.arc(x, y, r, 0, Math.PI * 2);
     cCtx.fill();
 
-    aCtx.fillStyle = 'rgba(118,118,118,0.22)';
+    aCtx.fillStyle = 'rgba(105,105,105,0.24)';
     aCtx.beginPath();
-    aCtx.arc(x, y, r * 0.85, 0, Math.PI * 2);
+    aCtx.arc(x, y, r * 0.88, 0, Math.PI * 2);
     aCtx.fill();
 
-    const hVal = Math.floor(92 + rand() * 108);
+    const hVal = Math.floor(95 + rand() * 105);
     hCtx.fillStyle = `rgb(${hVal},${hVal},${hVal})`;
-    hCtx.globalAlpha = 0.24;
+    hCtx.globalAlpha = 0.26;
     hCtx.beginPath();
-    hCtx.arc(x, y, r * 0.65, 0, Math.PI * 2);
+    hCtx.arc(x, y, r * 0.68, 0, Math.PI * 2);
     hCtx.fill();
 
-    const rVal =
-      opts.surface === 'abyssal' ? Math.floor(66 + rand() * 68) : Math.floor(110 + rand() * 86);
+    // Wet, slippery micro-glands with low roughness
+    const rVal = opts.surface === 'abyssal' ? Math.floor(45 + rand() * 55) : Math.floor(80 + rand() * 75);
     rCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
-    rCtx.globalAlpha = 0.26;
+    rCtx.globalAlpha = 0.32;
     rCtx.beginPath();
-    rCtx.arc(x, y, r * 0.72, 0, Math.PI * 2);
+    rCtx.arc(x, y, r * 0.75, 0, Math.PI * 2);
     rCtx.fill();
 
-    if (i % 12 === 0) {
+    // Bioluminescent photophores
+    if (i % 9 === 0) {
       eCtx.fillStyle = opts.accentColor;
-      eCtx.globalAlpha = opts.surface === 'abyssal' ? 0.5 : 0.36;
+      eCtx.globalAlpha = opts.surface === 'abyssal' ? 0.65 : 0.42;
       eCtx.beginPath();
-      eCtx.arc(x, y, Math.max(1.5 * s, r * 0.22), 0, Math.PI * 2);
+      eCtx.arc(x, y, Math.max(1.6 * s, r * 0.25), 0, Math.PI * 2);
       eCtx.fill();
+
+      // Halo on color map for inner glow realism
+      const haloGrad = cCtx.createRadialGradient(x, y, 0.5, x, y, r * 1.8);
+      haloGrad.addColorStop(0, opts.accentColor);
+      haloGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      cCtx.fillStyle = haloGrad;
+      cCtx.globalAlpha = 0.35;
+      cCtx.beginPath();
+      cCtx.arc(x, y, r * 1.8, 0, Math.PI * 2);
+      cCtx.fill();
     }
   }
 
-  // 3. Branching bioluminescent vascular capillaries + micro-relief veins
-  const veinCount = opts.surface === 'abyssal' ? 24 : 16;
+  // 3. Branching bioluminescent capillary networks
+  const veinCount = opts.surface === 'abyssal' ? 28 : 18;
   for (let v = 0; v < veinCount; v++) {
     let vx = rand() * size;
     let vy = rand() * size;
@@ -289,9 +326,9 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
     eCtx.moveTo(vx, vy);
     hCtx.moveTo(vx, vy);
     aCtx.moveTo(vx, vy);
-    for (let seg = 0; seg < 7; seg++) {
-      angle += (rand() - 0.5) * 0.85;
-      const step = (10 + rand() * 16) * s;
+    for (let seg = 0; seg < 8; seg++) {
+      angle += (rand() - 0.5) * 0.9;
+      const step = (9 + rand() * 17) * s;
       vx += Math.cos(angle) * step;
       vy += Math.sin(angle) * step;
       eCtx.lineTo(vx, vy);
@@ -299,18 +336,18 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
       aCtx.lineTo(vx, vy);
     }
     eCtx.strokeStyle = opts.accentColor;
-    eCtx.globalAlpha = opts.surface === 'abyssal' ? 0.48 : 0.32;
-    eCtx.lineWidth = (1.1 + rand() * 1.2) * s;
+    eCtx.globalAlpha = opts.surface === 'abyssal' ? 0.52 : 0.34;
+    eCtx.lineWidth = (1.2 + rand() * 1.4) * s;
     eCtx.stroke();
 
-    hCtx.strokeStyle = 'rgb(186,186,186)';
-    hCtx.globalAlpha = 0.28;
-    hCtx.lineWidth = 1.4 * s;
+    hCtx.strokeStyle = 'rgb(195,195,195)';
+    hCtx.globalAlpha = 0.32;
+    hCtx.lineWidth = 1.6 * s;
     hCtx.stroke();
 
-    aCtx.strokeStyle = 'rgb(112,112,112)';
-    aCtx.globalAlpha = 0.25;
-    aCtx.lineWidth = 1.8 * s;
+    aCtx.strokeStyle = 'rgb(100,100,100)';
+    aCtx.globalAlpha = 0.28;
+    aCtx.lineWidth = 2.0 * s;
     aCtx.stroke();
   }
 
@@ -340,7 +377,7 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
   emissiveMap.repeat.set(2, 2);
   emissiveMap.anisotropy = maxAniso;
 
-  const normalMap = heightCanvasToNormalTex(heightCanvas, 2.4, maxAniso);
+  const normalMap = heightCanvasToNormalTex(heightCanvas, 3.0, maxAniso);
 
   return {
     colorMap,
@@ -374,29 +411,34 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
     uSssColor: { value: new THREE.Color(opts.accentColor) },
   };
 
+  const isCarapace = opts.surface === 'carapace';
+  const isAbyssal = opts.surface === 'abyssal';
+
   const material = new THREE.MeshPhysicalMaterial({
     map: maps.colorMap,
     normalMap: maps.normalMap,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(1.2, 1.2),
     roughnessMap: maps.roughnessMap,
     aoMap: maps.aoMap,
-    aoMapIntensity: 0.9,
+    aoMapIntensity: 0.95,
     emissiveMap: maps.emissiveMap,
     emissive: new THREE.Color(opts.accentColor),
-    emissiveIntensity: 0.28,
-    roughness: 0.48,
-    metalness: 0.08,
-    clearcoat: opts.surface === 'carapace' ? 0.78 : 0.48,
-    clearcoatRoughness: 0.18,
-    iridescence: 0.55,
-    iridescenceIOR: 1.42,
-    iridescenceThicknessRange: [120, 480],
-    sheen: 0.35,
-    sheenRoughness: 0.45,
+    emissiveIntensity: 0.32,
+    roughness: isCarapace ? 0.38 : isAbyssal ? 0.32 : 0.45,
+    metalness: isCarapace ? 0.16 : 0.05,
+    clearcoat: isCarapace ? 0.85 : isAbyssal ? 0.72 : 0.52,
+    clearcoatRoughness: isCarapace ? 0.12 : 0.16,
+    iridescence: isCarapace ? 0.75 : 0.48,
+    iridescenceIOR: 1.46,
+    iridescenceThicknessRange: [140, 520],
+    sheen: 0.42,
+    sheenRoughness: 0.38,
     sheenColor: new THREE.Color(opts.secondaryColor),
+    transmission: 0.0,
+    thickness: 1.2,
   });
 
-  material.customProgramCacheKey = () => 'homunculus-full-pbr-sss-v4';
+  material.customProgramCacheKey = () => 'homunculus-full-pbr-biological-v5';
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
@@ -416,13 +458,15 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
         `#include <common>
         varying vec3 vLocalPos;
         varying vec3 vWorldNormalDir;
-        varying vec3 vWorldViewDir;`
+        varying vec3 vWorldViewDir;
+        varying vec3 vWorldPos;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vLocalPos = position;
         vec4 worldPos4 = modelMatrix * vec4(transformed, 1.0);
+        vWorldPos = worldPos4.xyz;
         vWorldNormalDir = normalize(mat3(modelMatrix) * objectNormal);
         vWorldViewDir = normalize(cameraPosition - worldPos4.xyz);`
       );
@@ -444,6 +488,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
         varying vec3 vLocalPos;
         varying vec3 vWorldNormalDir;
         varying vec3 vWorldViewDir;
+        varying vec3 vWorldPos;
 
         float hash31(vec3 p) {
           p = fract(p * 0.1031);
@@ -477,7 +522,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
           float amp = 0.5;
           for (int i = 0; i < 3; i++) {
             sum += amp * noise3D(p);
-            p = p * 2.04 + vec3(11.3, 5.7, 8.1);
+            p = p * 2.05 + vec3(11.3, 5.7, 8.1);
             amp *= 0.5;
           }
           return sum;
@@ -488,31 +533,48 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
         `
         vec3 nDir = normalize(vWorldNormalDir);
         vec3 vDir = normalize(vWorldViewDir);
-        float nVal = fbm3D(vLocalPos * 3.6 + vec3(0.0, -uTime * 0.42, uTime * 0.32));
-        float microCell = fbm3D(vLocalPos * 8.5 - vec3(uTime * 0.15, 0.0, 0.0));
-        float veinMask = smoothstep(0.60, 0.84, abs(nVal - 0.5) * 2.0);
+        
+        // Procedural micro-vasculature pulsation
+        float nVal = fbm3D(vLocalPos * 3.8 + vec3(0.0, -uTime * 0.38, uTime * 0.28));
+        float microCell = fbm3D(vLocalPos * 9.2 - vec3(uTime * 0.12, 0.0, 0.0));
+        float veinMask = smoothstep(0.58, 0.82, abs(nVal - 0.5) * 2.0);
+
+        // Skill triggers
         float bioSkill = step(0.5, mod(floor(uSkillFlags + 0.1), 2.0));
         float mimicSkill = step(0.5, mod(floor((uSkillFlags + 0.1) * 0.5), 2.0));
         float regenSkill = step(0.5, mod(floor((uSkillFlags + 0.1) * 0.125), 2.0));
         float symSkill = step(0.5, mod(floor((uSkillFlags + 0.1) * 0.0625), 2.0));
 
-        float bioWave = bioSkill * (0.5 + 0.5 * sin(uTime * 3.1 - vLocalPos.y * 4.5));
-        float pulseBoost = (0.32 + uHeartPulse * 0.58 + uFeedPulse * 1.25 + uSpeakPulse * 0.72) * (0.65 + uBioluminescence * 0.65) + bioWave * 0.48;
+        // Living rhythmic pulsation wave
+        float bioWave = bioSkill * (0.5 + 0.5 * sin(uTime * 3.2 - vLocalPos.y * 4.8));
+        float pulseBoost = (0.35 + uHeartPulse * 0.65 + uFeedPulse * 1.35 + uSpeakPulse * 0.75) * (0.68 + uBioluminescence * 0.68) + bioWave * 0.52;
+        
+        // Physically-modeled Subsurface Scattering (SSS)
         float ndotv = clamp(dot(nDir, vDir), 0.0, 1.0);
-        float rimSss = pow(1.0 - ndotv, 2.5 - clamp(uTranslucency, 0.0, 0.8) * 0.75);
+        float rimSss = pow(1.0 - ndotv, 2.6 - clamp(uTranslucency, 0.0, 0.85) * 0.85);
 
-        // Dual-layer wrap subsurface scattering simulating translucent living dermal tissue
-        vec3 keyLightDir = normalize(vec3(0.55, 0.78, 0.62));
-        float wrapLight = clamp((dot(nDir, keyLightDir) + 0.52) / 1.52, 0.0, 1.0);
-        float backTrans = pow(clamp(dot(-vDir, keyLightDir) + 0.35, 0.0, 1.0), 2.2) * (0.35 + uTranslucency * 0.65);
+        // Primary key light back-scattering transmission (diffusion through thin tissues)
+        vec3 keyLightDir = normalize(vec3(0.52, 0.82, 0.58));
+        float wrapLight = clamp((dot(nDir, keyLightDir) + 0.55) / 1.55, 0.0, 1.0);
+        float backTrans = pow(clamp(dot(-vDir, keyLightDir) + 0.38, 0.0, 1.0), 2.4) * (0.38 + uTranslucency * 0.72);
 
-        vec3 mimicTint = mix(uSssColor, vec3(0.18, 0.76, 0.92), 0.55 + 0.45 * sin(uTime * 2.2 + vLocalPos.z * 3.0));
-        vec3 effectiveVein = mix(uVeinColor, vec3(0.16, 0.88, 0.58), symSkill * 0.32);
+        // Dynamic organic tints: blood-oxygenation flush and bioluminescent mimicry
+        vec3 warmFlush = vec3(0.85, 0.15, 0.1) * (uHeartPulse * 0.32 + uFeedPulse * 0.22);
+        vec3 mimicTint = mix(uSssColor, vec3(0.2, 0.82, 0.95), 0.52 + 0.48 * sin(uTime * 2.4 + vLocalPos.z * 3.2));
+        vec3 effectiveVein = mix(uVeinColor + warmFlush, vec3(0.18, 0.92, 0.62), symSkill * 0.34);
 
-        gl_FragColor.rgb += effectiveVein * veinMask * pulseBoost * 0.36;
-        gl_FragColor.rgb += uSssColor * (rimSss * 0.65 + backTrans * 0.45) * (0.24 + wrapLight * 0.18 + uTranslucency * 0.22 + uHeartPulse * 0.18 + uFeedPulse * 0.36 + regenSkill * 0.14);
-        gl_FragColor.rgb += vec3(0.08, 0.14, 0.2) * microCell * rimSss * 0.22;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, mimicTint * (0.45 + 0.55 * rimSss), clamp(mimicSkill * uMimicryFactor * 0.42, 0.0, 0.45));
+        // Living dermal illumination compositing
+        vec3 sssTotal = (uSssColor + warmFlush * 0.5) * (rimSss * 0.72 + backTrans * 0.52) * 
+          (0.26 + wrapLight * 0.22 + uTranslucency * 0.28 + uHeartPulse * 0.22 + uFeedPulse * 0.42 + regenSkill * 0.18);
+        
+        // Wet specular sheen accent along fresnel grazing angles
+        vec3 wetSheen = vec3(0.8, 0.95, 1.0) * pow(rimSss, 2.2) * (0.18 + 0.22 * microCell);
+
+        gl_FragColor.rgb += effectiveVein * veinMask * pulseBoost * 0.42;
+        gl_FragColor.rgb += sssTotal;
+        gl_FragColor.rgb += wetSheen;
+        gl_FragColor.rgb += vec3(0.08, 0.15, 0.22) * microCell * rimSss * 0.24;
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, mimicTint * (0.48 + 0.52 * rimSss), clamp(mimicSkill * uMimicryFactor * 0.46, 0.0, 0.5));
         #include <dithering_fragment>`
       );
   };
@@ -550,7 +612,11 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
       material.aoMap = nextMaps.aoMap;
       material.emissiveMap = nextMaps.emissiveMap;
       material.sheenColor.set(nextOpts.secondaryColor);
-      material.clearcoat = nextOpts.surface === 'carapace' ? 0.78 : 0.48;
+      const isNextCarapace = nextOpts.surface === 'carapace';
+      const isNextAbyssal = nextOpts.surface === 'abyssal';
+      material.clearcoat = isNextCarapace ? 0.85 : isNextAbyssal ? 0.72 : 0.52;
+      material.roughness = isNextCarapace ? 0.38 : isNextAbyssal ? 0.32 : 0.45;
+      material.metalness = isNextCarapace ? 0.16 : 0.05;
       material.needsUpdate = true;
       maps.dispose();
       maps = nextMaps;
