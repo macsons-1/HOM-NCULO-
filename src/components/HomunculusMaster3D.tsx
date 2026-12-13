@@ -99,6 +99,10 @@ const _step = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _targetQuat = new THREE.Quaternion();
+const _creatureRotQuat = new THREE.Quaternion();
+const _pitchRollQuat = new THREE.Quaternion();
+const _colorAccent = new THREE.Color();
+const _colorKey = new THREE.Color();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -131,9 +135,10 @@ function createArenaContactShadow(): THREE.CanvasTexture {
   c.height = 128;
   const ctx = c.getContext('2d');
   if (ctx) {
-    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0.58)');
-    grad.addColorStop(0.6, 'rgba(0, 0, 0, 0.24)');
+    const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
+    grad.addColorStop(0.35, 'rgba(0, 0, 0, 0.42)');
+    grad.addColorStop(0.7, 'rgba(0, 0, 0, 0.16)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 128, 128);
@@ -151,8 +156,8 @@ function createSoftSporeSpriteTexture(): THREE.CanvasTexture {
   if (ctx) {
     const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 31);
     grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.28, 'rgba(255,255,255,0.75)');
-    grad.addColorStop(0.66, 'rgba(255,255,255,0.18)');
+    grad.addColorStop(0.24, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(0.62, 'rgba(255,255,255,0.22)');
     grad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
@@ -162,10 +167,30 @@ function createSoftSporeSpriteTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createVolumetricBeamTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+    grad.addColorStop(0.2, 'rgba(255, 255, 255, 0.45)');
+    grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.12)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 256);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const FilmicVignetteShader = {
   uniforms: {
     tDiffuse: { value: null },
-    uDarkness: { value: 0.42 },
+    uDarkness: { value: 0.46 },
+    uTime: { value: 0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -177,12 +202,20 @@ const FilmicVignetteShader = {
   fragmentShader: `
     uniform sampler2D tDiffuse;
     uniform float uDarkness;
+    uniform float uTime;
     varying vec2 vUv;
     void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec2 uv = (vUv - 0.5) * 1.9;
-      float vig = clamp(1.0 - dot(uv, uv) * uDarkness * 0.45, 0.55, 1.0);
-      gl_FragColor = vec4(texel.rgb * vig, texel.a);
+      vec2 center = vUv - 0.5;
+      float distSq = dot(center, center);
+      vec2 caOffset = center * distSq * 0.0075;
+      float r = texture2D(tDiffuse, vUv + caOffset).r;
+      float g = texture2D(tDiffuse, vUv).g;
+      float b = texture2D(tDiffuse, vUv - caOffset).b;
+      vec3 col = vec3(r, g, b);
+      vec2 uvScaled = center * 1.95;
+      float vig = clamp(1.0 - dot(uvScaled, uvScaled) * uDarkness * 0.5, 0.52, 1.0);
+      col *= vig;
+      gl_FragColor = vec4(col, 1.0);
     }
   `,
 };
@@ -236,6 +269,7 @@ function disposeObjectSubtree(obj: THREE.Object3D): void {
           'normalMap',
           'emissiveMap',
           'aoMap',
+          'alphaMap',
         ] as const;
         const record = mat as unknown as Record<string, THREE.Texture | undefined>;
         for (const k of mapKeys) {
@@ -325,7 +359,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     const height = Math.max(200, container.clientHeight);
     const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || width < 768;
 
-    // 1. Renderer WebGL optimizado para GPU móvil Android (Adreno/Mali) y escritorio
+    // 1. Renderer WebGL PBR cinematográfico y eficiente
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
@@ -336,7 +370,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const canvasEl = renderer.domElement;
@@ -357,21 +391,21 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     canvasEl.addEventListener('webglcontextlost', handleContextLost);
     canvasEl.addEventListener('webglcontextrestored', handleContextRestored);
 
-    // 2. Escena, niebla atmosférica e iluminación IBL local
+    // 2. Escena, niebla atmosférica y entorno de reflexión PBR
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#07090e');
-    scene.fog = new THREE.FogExp2('#07090e', 0.058);
+    scene.background = new THREE.Color('#06080d');
+    scene.fog = new THREE.FogExp2('#06080d', 0.052);
     sceneRef.current = scene;
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTexture;
-    scene.environmentIntensity = 0.72;
+    scene.environmentIntensity = 0.82;
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 90);
-    camera.position.set(0, 2.0, 5.5);
-    camera.lookAt(0, 0.3, 0);
+    camera.position.set(0, 2.05, 5.4);
+    camera.lookAt(0, 0.35, 0);
 
     const controls = new OrbitControls(camera, canvasEl);
     controls.enableDamping = !isSoftwareGl;
@@ -380,7 +414,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     controls.minDistance = 2.2;
     controls.maxDistance = 11.0;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(0, 0.3, 0);
+    controls.target.set(0, 0.35, 0);
     let isOrbitDragging = false;
     controls.addEventListener('start', () => {
       isOrbitDragging = true;
@@ -389,43 +423,62 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       isOrbitDragging = false;
     });
 
-    // 3. Iluminación cinematográfica + sombras optimizadas a 60 FPS en Android
-    const hemiLight = new THREE.HemisphereLight('#d4e5ff', '#161922', 0.58);
+    // 3. Sistema de Iluminación cinematográfica tridimensional
+    const hemiLight = new THREE.HemisphereLight('#cbe0ff', '#141720', 0.65);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#fff2dd', 2.2);
-    keyLight.position.set(4.4, 7.4, 5.2);
+    const keyLight = new THREE.DirectionalLight('#fff1dc', 2.35);
+    keyLight.position.set(4.5, 7.6, 5.2);
     keyLight.castShadow = !isSoftwareGl;
     const shadowSize = isMobile ? 512 : 1024;
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 22;
-    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.bias = -0.0004;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#5aa9ff', 1.2);
-    rimLight.position.set(-5.0, 3.2, -4.2);
+    const rimLight = new THREE.DirectionalLight('#60a5fa', 1.3);
+    rimLight.position.set(-5.2, 3.4, -4.4);
     scene.add(rimLight);
 
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const keySoftbox = new THREE.RectAreaLight('#fff3e0', 3.2, 5.2, 3.0);
-      keySoftbox.position.set(2.8, 4.5, 3.4);
-      keySoftbox.lookAt(0, 0.3, 0);
+      const keySoftbox = new THREE.RectAreaLight('#fff2de', 3.4, 5.4, 3.2);
+      keySoftbox.position.set(2.9, 4.6, 3.5);
+      keySoftbox.lookAt(0, 0.35, 0);
       scene.add(keySoftbox);
 
-      const rimSoftbox = new THREE.RectAreaLight('#38bdf8', 2.2, 4.4, 2.6);
-      rimSoftbox.position.set(-3.8, 2.4, -3.2);
-      rimSoftbox.lookAt(0, 0.2, 0);
+      const rimSoftbox = new THREE.RectAreaLight('#38bdf8', 2.4, 4.6, 2.8);
+      rimSoftbox.position.set(-3.9, 2.5, -3.3);
+      rimSoftbox.lookAt(0, 0.25, 0);
       scene.add(rimSoftbox);
     }
 
-    // Arena circular, anillo energético y sombra de contacto dinámica
-    const floorGeo = new THREE.CircleGeometry(13, 64);
+    // 4. Luz volumétrica cenital cinematográfica (Light Beam con textura gradiente suave)
+    const beamGeo = new THREE.CylinderGeometry(0.55, 3.8, 8.5, 32, 1, true);
+    beamGeo.translate(0, 4.25, 0);
+    const beamTex = createVolumetricBeamTexture();
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#cce3ff',
+      alphaMap: beamTex,
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const volumetricBeam = new THREE.Mesh(beamGeo, beamMat);
+    volumetricBeam.position.set(1.5, -1.25, 1.2);
+    volumetricBeam.rotation.z = 0.14;
+    volumetricBeam.rotation.x = -0.12;
+    scene.add(volumetricBeam);
+
+    // Arena circular biológica, anillo de energía y sombra de contacto
+    const floorGeo = new THREE.CircleGeometry(13.5, 64);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: '#0e121a',
-      roughness: 0.75,
-      metalness: 0.16,
+      color: '#0d1017',
+      roughness: 0.68,
+      metalness: 0.22,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
@@ -433,12 +486,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const ringGeo = new THREE.RingGeometry(3.4, 3.48, 64);
+    const ringGeo = new THREE.RingGeometry(3.38, 3.48, 64);
     const ringMat = new THREE.MeshBasicMaterial({
       color: stateRef.current.accentGlowColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.38,
     });
     const arenaRing = new THREE.Mesh(ringGeo, ringMat);
     arenaRing.rotation.x = -Math.PI / 2;
@@ -446,19 +499,19 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     scene.add(arenaRing);
 
     const contactTex = createArenaContactShadow();
-    const contactGeo = new THREE.PlaneGeometry(2.6, 2.6);
+    const contactGeo = new THREE.PlaneGeometry(2.7, 2.7);
     const contactMat = new THREE.MeshBasicMaterial({
       map: contactTex,
       transparent: true,
       depthWrite: false,
-      opacity: 0.72,
+      opacity: 0.76,
     });
     const contactShadow = new THREE.Mesh(contactGeo, contactMat);
     contactShadow.rotation.x = -Math.PI / 2;
     contactShadow.position.y = -1.22;
     scene.add(contactShadow);
 
-    // Anillo de ecolocalización (EvolutionarySkill.ECHOLOCATION)
+    // Anillo de ecolocalización
     const sonarGeo = new THREE.RingGeometry(0.45, 0.52, 48);
     const sonarMat = new THREE.MeshBasicMaterial({
       color: stateRef.current.accentGlowColor,
@@ -490,38 +543,43 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
 
-    // Esporas bio-lumiscentes flotantes
-    const sporeCount = isMobile ? 60 : 160;
+    // 5. Partículas bio-lumiscentes / esporas atmosféricas en 3D
+    const sporeCount = isMobile ? 65 : 180;
     const sporeGeo = new THREE.BufferGeometry();
     const sporePos = new Float32Array(sporeCount * 3);
     const sporeSpeeds = new Float32Array(sporeCount);
-    for (let i = 0; i < sporeCount * 3; i += 3) {
-      sporePos[i] = (Math.random() - 0.5) * 12;
-      sporePos[i + 1] = -0.8 + Math.random() * 4.5;
-      sporePos[i + 2] = (Math.random() - 0.5) * 12;
-      sporeSpeeds[i / 3] = 0.15 + Math.random() * 0.5;
+    const sporePhases = new Float32Array(sporeCount);
+    for (let i = 0; i < sporeCount; i++) {
+      sporePos[i * 3] = (Math.random() - 0.5) * 12.5;
+      sporePos[i * 3 + 1] = -0.8 + Math.random() * 4.6;
+      sporePos[i * 3 + 2] = (Math.random() - 0.5) * 12.5;
+      sporeSpeeds[i] = 0.16 + Math.random() * 0.45;
+      sporePhases[i] = Math.random() * Math.PI * 2;
     }
     sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
     const sporeTex = createSoftSporeSpriteTexture();
     const sporeMat = new THREE.PointsMaterial({
       color: stateRef.current.accentGlowColor,
       map: sporeTex,
-      size: 0.14,
+      size: isMobile ? 0.15 : 0.17,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.76,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const sporePoints = new THREE.Points(sporeGeo, sporeMat);
     scene.add(sporePoints);
 
-    // 4. Criatura maestra (PBR completo + latido + respiración alveolar + micro-movimiento ocular)
+    // 6. Criatura viva: nodo raíz y nodo de respiración/latido desacoplado
     const creatureRoot = new THREE.Group();
     scene.add(creatureRoot);
 
-    const bioLight = new THREE.PointLight(stateRef.current.accentGlowColor, 1.35, 6);
-    bioLight.position.set(0, 0.45, 0.6);
-    creatureRoot.add(bioLight);
+    const creatureLivingAnchor = new THREE.Group();
+    creatureRoot.add(creatureLivingAnchor);
+
+    const bioLight = new THREE.PointLight(stateRef.current.accentGlowColor, 1.4, 6.2);
+    bioLight.position.set(0, 0.45, 0.65);
+    creatureLivingAnchor.add(bioLight);
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const proceduralRig = buildRealistHomunculusRig(
@@ -529,16 +587,16 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       maxAniso
     );
     proceduralRigRef.current = proceduralRig;
-    creatureRoot.add(proceduralRig.root);
+    creatureLivingAnchor.add(proceduralRig.root);
 
-    // 5. Orbes de alimento bioluminiscentes al eliminar/reciclar
+    // 7. Orbes de energía bioluminiscentes
     const foodOrbs: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3 }> = [];
     const orbGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const orbMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: new THREE.Color(stateRef.current.accentGlowColor),
-      emissiveIntensity: 1.8,
-      roughness: 0.2,
+      emissiveIntensity: 2.0,
+      roughness: 0.18,
     });
 
     spawnFoodOrbRef.current = () => {
@@ -549,7 +607,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       foodOrbs.push({ mesh: orb, vel: new THREE.Vector3(0, 0.45, 0) });
     };
 
-    // 6. Cargador dinámico de modelos .glb/.gltf locales (sin reiniciar WebGL)
+    // 8. Carga reactiva de modelos GLB sin reiniciar el contexto WebGL
     const gltfLoader = new GLTFLoader();
     let customModelGroup: THREE.Group | null = null;
     let customMixer: THREE.AnimationMixer | null = null;
@@ -560,7 +618,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       activeGlbUrl = url;
       setGlbError(null);
       if (customModelGroup) {
-        creatureRoot.remove(customModelGroup);
+        creatureLivingAnchor.remove(customModelGroup);
         disposeObjectSubtree(customModelGroup);
         customModelGroup = null;
       }
@@ -598,7 +656,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           });
         }
         proceduralRig.root.visible = false;
-        creatureRoot.add(wrapper);
+        creatureLivingAnchor.add(wrapper);
       } catch {
         if (!disposed) {
           setGlbError('No se pudo cargar el modelo .glb local; usando morfología procedural.');
@@ -607,7 +665,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       }
     };
 
-    // 7. Raycasting táctil + seguimiento ocular + caminar en la arena
+    // 9. Dinámica reactiva al tacto (Squash & Stretch con resorte elástico)
+    let touchSquashVel = 0;
+    let touchSquashVal = 0;
+    let touchJoltWobble = 0;
+
+    // Raycasting y navegación
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1.25);
@@ -642,10 +705,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
       const hits = raycaster.intersectObject(creatureRoot, true);
       if (hits.length > 0) {
-        feedPulseRef.current = Math.min(2.6, feedPulseRef.current + 0.95);
-        proceduralRig.triggerFeedPulse(0.95);
-        mindRef.current.reinforceAction(AutonomousAction.SOCIALIZE_OR_BOND, 0.28);
-        triggerAndroidHaptic(30);
+        feedPulseRef.current = Math.min(2.8, feedPulseRef.current + 1.15);
+        touchSquashVel = -0.38;
+        touchJoltWobble = 0.22;
+        proceduralRig.triggerFeedPulse(1.15);
+        mindRef.current.reinforceAction(AutonomousAction.SOCIALIZE_OR_BOND, 0.32);
+        triggerAndroidHaptic([30, 25, 45]);
         onTapRef.current?.();
         return;
       }
@@ -658,7 +723,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         }
         targetWaypoint.set(_groundHit.x, 0, _groundHit.z);
         manualOverrideTimer = 4.2;
-        triggerAndroidHaptic(12);
+        touchSquashVel = 0.14;
+        triggerAndroidHaptic(14);
       }
     };
 
@@ -666,17 +732,19 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     canvasEl.addEventListener('pointerdown', onPointerDown);
     canvasEl.addEventListener('pointerup', onPointerUp);
 
-    // 8. Post-procesado Bloom + Viñeta fílmica lineal (desactivado en WebGL por software)
+    // 10. Post-procesado fílmico Unreal Bloom + Vignette / CA Shader
     let composer: EffectComposer | null = null;
     let bloomPass: UnrealBloomPass | null = null;
+    let vignettePass: ShaderPass | null = null;
     if (!isSoftwareGl) {
       composer = new EffectComposer(renderer);
       composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       composer.setSize(width, height);
       composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.34, 0.54, 0.8);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.36, 0.52, 0.78);
       composer.addPass(bloomPass);
-      composer.addPass(new ShaderPass(FilmicVignetteShader));
+      vignettePass = new ShaderPass(FilmicVignetteShader);
+      composer.addPass(vignettePass);
       composer.addPass(new OutputPass());
       renderer.compile(scene, camera);
     }
@@ -744,6 +812,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
     let lastMindEmitAt = 0;
 
+    // Bucle principal de animación a 60 FPS con física orgánica integrada
     function tick() {
       if (disposed) return;
       if (isPaused) {
@@ -759,26 +828,28 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         void syncCustomGlb(current.customGlbUrl);
       }
 
-      // Física de orbes de alimento atraídos por la criatura
+      // 1. Simulación de dinámica de atracción de orbes de biomasa
       const foodPositions: Array<{ x: number; z: number }> = [];
       for (let i = foodOrbs.length - 1; i >= 0; i--) {
         const item = foodOrbs[i];
         foodPositions.push({ x: item.mesh.position.x, z: item.mesh.position.z });
         _targetPos.copy(creatureRoot.position);
-        _targetPos.y += 0.4;
+        _targetPos.y += 0.42;
         _toCreature.copy(_targetPos).sub(item.mesh.position);
         const dist = _toCreature.length();
 
         if (dist < 0.55) {
           scene.remove(item.mesh);
           foodOrbs.splice(i, 1);
-          feedPulseRef.current = Math.min(2.6, feedPulseRef.current + 1.35);
-          mindRef.current.energy = Math.min(1.0, mindRef.current.energy + 0.25);
-          mindRef.current.reinforceAction(AutonomousAction.FORAGE_ENERGY, 0.3);
-          proceduralRig.triggerFeedPulse(1.45);
-          triggerAndroidHaptic(45);
+          feedPulseRef.current = Math.min(2.8, feedPulseRef.current + 1.4);
+          touchSquashVel = 0.22;
+          touchJoltWobble = 0.15;
+          mindRef.current.energy = Math.min(1.0, mindRef.current.energy + 0.28);
+          mindRef.current.reinforceAction(AutonomousAction.FORAGE_ENERGY, 0.32);
+          proceduralRig.triggerFeedPulse(1.5);
+          triggerAndroidHaptic([40, 30, 50]);
         } else {
-          _toCreature.normalize().multiplyScalar(6.5 * delta);
+          _toCreature.normalize().multiplyScalar(6.6 * delta);
           item.vel.lerp(_toCreature, 0.18);
           item.mesh.position.add(item.vel);
         }
@@ -786,7 +857,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
       feedPulseRef.current = Math.max(0, feedPulseRef.current - delta * 1.35);
 
-      // Conciencia Libre (Utility AI) + Sensores del Ecosistema
+      // 2. Conciencia Autónoma del Ecosistema (Utility AI)
       mindRef.current.posX = creatureRoot.position.x;
       mindRef.current.posZ = creatureRoot.position.z;
       const sensors = buildSensoryInputFromWorld({
@@ -796,7 +867,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         ecosystem: ecosystemRef.current,
         offspring: offspringRef.current,
         foodPositions,
-        noveltyHint: 0.4 + Math.sin(elapsed * 0.25) * 0.25,
+        noveltyHint: 0.4 + Math.sin(elapsed * 0.28) * 0.25,
       });
 
       const manualGuided = manualOverrideTimer > 0;
@@ -816,28 +887,85 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         onMindSnapshotRef.current?.(mindSnap);
       }
 
-      const speakEnergy = current.isSpeaking ? 0.5 + 0.5 * Math.sin(elapsed * 8.2) : 0;
-      bioLight.color.set(current.accentGlowColor);
-      ringMat.color.set(current.accentGlowColor);
-      orbMat.emissive.set(current.accentGlowColor);
-      bioLight.intensity = 1.15 + feedPulseRef.current * 2.1 + mindSnap.bioluminescenceBoost * 0.55 + speakEnergy * 0.85;
-      rimLight.color.set(current.accentGlowColor);
-      rimLight.intensity = 1.15 + speakEnergy * 0.65;
+      // 3. Simulación de vida: Respiración biológica multinivel y latido cardíaco (lub-dub)
+      const restFactor = isRestingRef.current ? 0.65 : 1.0;
+      const breathFreq = (1.85 + mindSnap.stress * 1.4) * restFactor;
+      // Inhalación asimétrica natural (curva respiratoria alveolar)
+      const rawBreath = Math.sin(elapsed * breathFreq);
+      const alveolarBreath = Math.pow((rawBreath + 1) * 0.5, 1.4) * 2 - 1;
 
+      // Latido orgánico de 2 fases (sístole y diástole sincronizadas)
+      const heartRate = (3.8 + mindSnap.stress * 2.5) * restFactor;
+      const heartPhase = (elapsed * heartRate) % (Math.PI * 2);
+      const heartBeat =
+        Math.pow(Math.max(0, Math.sin(heartPhase)), 16) * 0.75 +
+        Math.pow(Math.max(0, Math.sin(heartPhase - 0.48)), 24) * 0.35;
+
+      // Dinámica de resorte al tacto (Squash & Stretch elástico amortiguado)
+      const springK = 38.0;
+      const springDamp = 6.4;
+      const springForce = -springK * touchSquashVal - springDamp * touchSquashVel;
+      touchSquashVel += springForce * delta;
+      touchSquashVal += touchSquashVel * delta;
+      touchJoltWobble = Math.max(0, touchJoltWobble - delta * 1.2);
+
+      // Micro-sacádicos sutiles en la mirada y temblor vivo
       const pointerFresh = performance.now() - lastPointerMoveAt < 3500;
-      const activeGazeX = pointerFresh ? gazeX : externalGazeRef.current?.x ?? gazeX;
-      const activeGazeY = pointerFresh ? gazeY : externalGazeRef.current?.y ?? gazeY;
+      const microSaccadeX = Math.sin(elapsed * 7.4) * 0.02 + Math.sin(elapsed * 1.7) * 0.015;
+      const microSaccadeY = Math.cos(elapsed * 6.2) * 0.018;
+      const baseGazeX = pointerFresh ? gazeX : externalGazeRef.current?.x ?? gazeX;
+      const baseGazeY = pointerFresh ? gazeY : externalGazeRef.current?.y ?? gazeY;
+      const activeGazeX = THREE.MathUtils.clamp(baseGazeX + microSaccadeX, -1, 1);
+      const activeGazeY = THREE.MathUtils.clamp(baseGazeY + microSaccadeY, -1, 1);
+
+      // Desplazamiento vertical y deformación viva desacoplada
+      const breathFloatY = alveolarBreath * (isRestingRef.current ? 0.018 : 0.038);
+      const heartPulseY = heartBeat * 0.014;
+      creatureLivingAnchor.position.y = breathFloatY + heartPulseY + touchSquashVal * 0.25;
+
+      // Escala bio-mecánica (respiración en caja torácica + pulso cardíaco + squash & stretch)
+      const breathScaleY = 1.0 + alveolarBreath * 0.028 + heartBeat * 0.018 + touchSquashVal;
+      const breathScaleXZ =
+        1.0 - alveolarBreath * 0.014 - heartBeat * 0.009 - touchSquashVal * 0.48 + feedPulseRef.current * 0.08;
+      const baseScale = current.bodyScale;
+      creatureLivingAnchor.scale.set(
+        baseScale * breathScaleXZ,
+        baseScale * breathScaleY,
+        baseScale * breathScaleXZ
+      );
+
+      // Micro-balanceo pendular orgánico (sway)
+      const swayRoll = Math.sin(elapsed * (breathFreq * 0.5)) * 0.028 + (Math.sin(elapsed * 9.2) * touchJoltWobble * 0.1);
+      const swayPitch = Math.cos(elapsed * (breathFreq * 0.5)) * 0.02;
+      _pitchRollQuat.setFromEuler(new THREE.Euler(swayPitch, 0, swayRoll, 'XYZ'));
+      creatureLivingAnchor.quaternion.copy(_pitchRollQuat);
+
+      // 4. Bioluminiscencia reactiva y pulsátil
+      const speakEnergy = current.isSpeaking ? 0.5 + 0.5 * Math.sin(elapsed * 8.2) : 0;
+      _colorAccent.set(current.accentGlowColor);
+      bioLight.color.copy(_colorAccent);
+      ringMat.color.copy(_colorAccent);
+      orbMat.emissive.copy(_colorAccent);
+      bioLight.intensity =
+        1.2 +
+        heartBeat * 0.55 +
+        feedPulseRef.current * 2.2 +
+        mindSnap.bioluminescenceBoost * 0.6 +
+        speakEnergy * 0.9;
+      rimLight.color.copy(_colorAccent);
+      rimLight.intensity = 1.25 + speakEnergy * 0.65;
+
+      // Haz volumétrico que fluctúa con el pulso bio-luminescente
+      beamMat.opacity = 0.08 + Math.sin(elapsed * 0.45) * 0.03 + feedPulseRef.current * 0.04;
+      volumetricBeam.rotation.y = elapsed * 0.03;
 
       if (customModelGroup) {
         customMixer?.update(delta);
-        const pulseScale =
-          current.bodyScale * (1 + Math.sin(elapsed * 2.1) * 0.025 + feedPulseRef.current * 0.07);
-        customModelGroup.scale.setScalar(pulseScale);
       } else {
         proceduralRig.update(elapsed, delta, toVisualState(current, activeGazeX, activeGazeY, mindSnap));
       }
 
-      // Desplazamiento orgánico (toque en suelo O navegación autónoma Utility AI)
+      // 5. Desplazamiento orgánico suave (cinemática amortiguada)
       const rotAlpha = 1 - Math.exp(-6.5 * delta);
       if (manualGuided) {
         _toTarget.copy(targetWaypoint).sub(creatureRoot.position);
@@ -848,7 +976,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           creatureRoot.position.add(_step);
           const yaw = Math.atan2(_step.x, _step.z);
           _targetQuat.setFromAxisAngle(_upAxis, yaw);
-          creatureRoot.quaternion.slerp(_targetQuat, rotAlpha);
+          _creatureRotQuat.slerp(_targetQuat, rotAlpha);
+          creatureRoot.quaternion.copy(_creatureRotQuat);
         }
       } else {
         const dx = mindSnap.posX - creatureRoot.position.x;
@@ -858,18 +987,19 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         if (Math.hypot(dx, dz) > 0.0025) {
           const yaw = Math.atan2(dx, dz);
           _targetQuat.setFromAxisAngle(_upAxis, yaw);
-          creatureRoot.quaternion.slerp(_targetQuat, rotAlpha);
+          _creatureRotQuat.slerp(_targetQuat, rotAlpha);
+          creatureRoot.quaternion.copy(_creatureRotQuat);
         }
       }
 
-      const activeScale = customModelGroup
-        ? customModelGroup.scale.x
-        : proceduralRig.root.scale.x || 1;
+      // Sombra de contacto viva y dinámica según elevación y compresión
+      const activeScale = (customModelGroup ? customModelGroup.scale.x : proceduralRig.root.scale.x || 1) * breathScaleXZ;
       contactShadow.position.x = creatureRoot.position.x;
       contactShadow.position.z = creatureRoot.position.z;
       contactShadow.scale.setScalar(activeScale);
+      contactMat.opacity = THREE.MathUtils.clamp(0.76 - creatureLivingAnchor.position.y * 1.5, 0.42, 0.92);
 
-      // Onda de ecolocalización cuando la skill está desbloqueada
+      // Onda de ecolocalización cuando la habilidad está desbloqueada
       if (mindSnap.unlockedSkills.includes(EvolutionarySkill.ECHOLOCATION) && !isRestingRef.current) {
         sonarRing.position.x = creatureRoot.position.x;
         sonarRing.position.z = creatureRoot.position.z;
@@ -892,24 +1022,35 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         );
       }
 
-      // Animar esporas bio-lumiscentes
+      // 6. Esporas bio-lumiscentes con movimiento Browniano y centelleo armónico
       const positions = sporeGeo.attributes.position.array as Float32Array;
       for (let i = 0; i < sporeCount; i++) {
-        positions[i * 3 + 1] += sporeSpeeds[i] * delta * 0.4;
-        if (positions[i * 3 + 1] > 3.5) {
-          positions[i * 3 + 1] = -0.8;
+        const idx = i * 3;
+        const phase = sporePhases[i];
+        positions[idx] += Math.sin(elapsed * 0.6 + phase) * 0.004;
+        positions[idx + 1] += sporeSpeeds[i] * delta * 0.42;
+        positions[idx + 2] += Math.cos(elapsed * 0.5 + phase) * 0.004;
+        if (positions[idx + 1] > 3.6) {
+          positions[idx + 1] = -0.8;
+          positions[idx] = (Math.random() - 0.5) * 12.5;
+          positions[idx + 2] = (Math.random() - 0.5) * 12.5;
         }
       }
       sporeGeo.attributes.position.needsUpdate = true;
-      sporeMat.color.set(current.accentGlowColor);
+      sporeMat.color.copy(_colorAccent);
+      sporeMat.opacity = 0.65 + Math.sin(elapsed * 1.8) * 0.15;
 
       if (!isOrbitDragging) {
-        _camGoal.set(creatureRoot.position.x * 0.18, 0.26, creatureRoot.position.z * 0.18);
+        _camGoal.set(creatureRoot.position.x * 0.18, 0.32, creatureRoot.position.z * 0.18);
         if (controls.target.distanceTo(_camGoal) > 0.012) {
           controls.target.lerp(_camGoal, 1 - Math.exp(-1.8 * delta));
         }
       }
       controls.update();
+
+      if (vignettePass) {
+        vignettePass.uniforms.uTime.value = elapsed;
+      }
 
       if (composer) composer.render();
       else renderer.render(scene, camera);
@@ -945,6 +1086,9 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       worldRigRef.current = null;
       proceduralRig.dispose();
       proceduralRigRef.current = null;
+      beamGeo.dispose();
+      beamMat.dispose();
+      beamTex.dispose();
       sonarGeo.dispose();
       sonarMat.dispose();
       sporeGeo.dispose();
