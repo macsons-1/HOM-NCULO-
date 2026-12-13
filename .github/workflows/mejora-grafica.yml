@@ -8,13 +8,15 @@ on:
         required: true
         default: 'Eleva el realismo visual al máximo: iluminación volumétrica cinematográfica, reflejos PBR orgánicos, partículas atmosféricas y movimientos vivos fluidos sin perder rendimiento en móviles.'
       modelo:
-        description: 'Modelo de IA (3.1 pro = más razonamiento, pero más lento y con más límites)'
+        description: 'Modelo de IA (los nombres 2.5 se convierten solos al modelo vigente)'
         required: true
         default: 'gemini-3.8-flash'
         type: choice
         options:
           - gemini-3.8-flash
           - gemini-3.1-pro-preview
+          - gemini-2.5-flash
+          - gemini-2.5-pro
       mundo:
         description: 'Escenario 3D (worldBuilder.ts)'
         type: boolean
@@ -92,7 +94,10 @@ jobs:
           const { execSync } = require("child_process");
           const { GoogleGenAI } = require("@google/genai");
 
-          const { GEMINI_API_KEY, ORDEN_MAESTRA, MODELO } = process.env;
+          const { GEMINI_API_KEY, ORDEN_MAESTRA } = process.env;
+          // El botón de la app manda nombres 2.5 (ya deprecados): se convierten al modelo vigente
+          const ALIAS_MODELOS = { "gemini-2.5-flash": "gemini-3.8-flash", "gemini-2.5-pro": "gemini-3.1-pro-preview" };
+          const MODELO = ALIAS_MODELOS[process.env.MODELO] || process.env.MODELO;
           const PAUSA_MS = Number(process.env.PAUSA_MS || 5000);
           const MAX_CARACTERES = 90000; // archivos más grandes no caben en la respuesta de la IA
 
