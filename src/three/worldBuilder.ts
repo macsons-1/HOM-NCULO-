@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type {
+  DefenseSystemEntry,
+  DefenseSystemKind,
   EcosystemSupervisorState,
   OffspringEntity,
   WorldStructureNode,
@@ -48,6 +50,17 @@ export interface AnimatedPredatorRig {
   isEvaded: boolean;
 }
 
+export interface AnimatedDefenseRig {
+  group: THREE.Group;
+  core: THREE.Mesh;
+  shieldRing: THREE.Mesh;
+  orbitRadius: number;
+  orbitSpeed: number;
+  baseAngle: number;
+  kind: DefenseSystemKind;
+  phase: number;
+}
+
 export interface WorldEnvironmentRig {
   root: THREE.Group;
   limboGroup: THREE.Group;
@@ -59,6 +72,7 @@ export interface WorldEnvironmentRig {
   arachnidRigs: AnimatedArachnidRig[];
   communityRigs: AnimatedCommunityRig[];
   predatorRigs: AnimatedPredatorRig[];
+  defenseRigs: AnimatedDefenseRig[];
   update: (elapsed: number, delta: number, tension?: number, voicePulse?: number) => void;
   disposables: {
     geometries: THREE.BufferGeometry[];
@@ -329,7 +343,13 @@ export function buildWorldEnvironmentRig(
   inLimbo: boolean,
   valence: number,
   worldTintHex?: string,
-  ecosystemInput?: EcosystemSupervisorState
+  ecosystemInput?: EcosystemSupervisorState,
+  creatureDefenseState?: {
+    worldArenaRadius?: number;
+    worldExpansionTier?: number;
+    defenseSystems?: DefenseSystemEntry[];
+    dynamicMutationCount?: number;
+  }
 ): WorldEnvironmentRig {
   const root = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
@@ -337,6 +357,15 @@ export function buildWorldEnvironmentRig(
   const textures: THREE.Texture[] = [];
 
   const ecosystem = ecosystemInput || createInitialEcosystemState();
+  const effectiveArenaRadius = Math.max(
+    8.6,
+    creatureDefenseState?.worldArenaRadius ?? ecosystem.worldArenaRadius ?? 8.6
+  );
+  const arenaScale = Math.min(3.5, effectiveArenaRadius / 8.6);
+  const expansionTier = Math.max(
+    1,
+    creatureDefenseState?.worldExpansionTier ?? ecosystem.worldExpansionTier ?? 1
+  );
 
   // 1. Living Basalt & Bioluminescent Mycelium Floor + Quantum Chamber
   const limboGroup = new THREE.Group();
@@ -349,8 +378,8 @@ export function buildWorldEnvironmentRig(
   textures.push(floorMaps.colorMap, floorMaps.roughnessMap, floorMaps.bumpMap, floorMaps.emissiveMap);
 
   const floorRingGeo = new THREE.RingGeometry(1.15, 1.21, 72);
-  const outerRingGeo = new THREE.RingGeometry(2.45, 2.5, 72);
-  const gridCircleGeo = new THREE.CircleGeometry(inLimbo ? 11.2 : 8.6, 72);
+  const outerRingGeo = new THREE.RingGeometry(2.45 * Math.min(1.6, arenaScale), 2.51 * Math.min(1.6, arenaScale), 72);
+  const gridCircleGeo = new THREE.CircleGeometry((inLimbo ? 11.2 : 8.6) * arenaScale, 72);
   geometries.push(floorRingGeo, outerRingGeo, gridCircleGeo);
 
   const floorDiscMat = new THREE.MeshPhysicalMaterial({
@@ -393,6 +422,27 @@ export function buildWorldEnvironmentRig(
   outerRing.position.y = -1.59;
   limboGroup.add(innerRing, outerRing);
 
+  // Exponential horizon territory boundary rings
+  const expRingCount = Math.min(5, Math.max(0, expansionTier - 1));
+  for (let r = 0; r < expRingCount; r++) {
+    const rInner = 4.2 * Math.pow(1.25, r);
+    const eGeo = new THREE.RingGeometry(rInner, rInner + 0.055, 64);
+    const eMat = new THREE.MeshBasicMaterial({
+      color: r % 2 === 0 ? chamberColor : goldColor,
+      transparent: true,
+      opacity: Math.max(0.14, 0.38 - r * 0.05),
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    geometries.push(eGeo);
+    materials.push(eMat);
+    const eMesh = new THREE.Mesh(eGeo, eMat);
+    eMesh.rotation.x = -Math.PI / 2;
+    eMesh.position.y = -1.585;
+    limboGroup.add(eMesh);
+  }
+
   // Instanced Basalt Monolith Horizon Perimeter (grounded natural framing into fog)
   const outcropCount = 28;
   const basaltColGeo = new THREE.CylinderGeometry(0.18, 0.34, 1.4, 6);
@@ -428,8 +478,8 @@ export function buildWorldEnvironmentRig(
 
   for (let i = 0; i < outcropCount; i++) {
     const a = (i / outcropCount) * Math.PI * 2 + (i % 3) * 0.08;
-    const rad = (inLimbo ? 7.4 : 6.2) + (i % 4) * 0.72;
-    const hScale = 0.58 + (i % 5) * 0.22;
+    const rad = ((inLimbo ? 7.4 : 6.2) + (i % 4) * 0.72) * Math.min(2.6, arenaScale);
+    const hScale = (0.58 + (i % 5) * 0.22) * Math.min(1.65, 0.85 + arenaScale * 0.2);
     const wScale = 0.82 + ((i * 7) % 4) * 0.14;
     _p.set(Math.cos(a) * rad, -1.62, Math.sin(a) * rad);
     _e.set(((i % 3) - 1) * 0.08, a, ((i % 2) - 0.5) * 0.09);
@@ -1059,6 +1109,79 @@ export function buildWorldEnvironmentRig(
     });
   });
 
+  // 8. Autonomous Creature Defense Systems (Orbiting Sentinels, Barriers, Sonic Rings, Bio-Pulses)
+  const defenseRigs: AnimatedDefenseRig[] = [];
+  const activeDefenses = (creatureDefenseState?.defenseSystems || []).filter((d) => d.active).slice(0, 16);
+  if (activeDefenses.length > 0) {
+    const defPrismGeo = new THREE.OctahedronGeometry(0.2, 0);
+    const defSpikeGeo = new THREE.ConeGeometry(0.11, 0.42, 5);
+    const defRingGeo = new THREE.TorusGeometry(0.32, 0.022, 8, 28);
+    const defDomeGeo = new THREE.IcosahedronGeometry(0.28, 1);
+    geometries.push(defPrismGeo, defSpikeGeo, defRingGeo, defDomeGeo);
+
+    activeDefenses.forEach((def, idx) => {
+      const dGroup = new THREE.Group();
+      const dColor = new THREE.Color(def.primaryHex || '#38bdf8');
+      const dCoreMat = new THREE.MeshPhysicalMaterial({
+        color: dColor,
+        emissive: dColor,
+        emissiveIntensity: 0.95 + Math.min(0.8, (def.level ?? 1) * 0.08),
+        roughness: 0.18,
+        metalness: 0.65,
+        clearcoat: 0.9,
+      });
+      const dRingMat = new THREE.MeshBasicMaterial({
+        color: dColor,
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+      });
+      materials.push(dCoreMat, dRingMat);
+
+      const coreGeo =
+        def.kind === 'thorny_spines'
+          ? defSpikeGeo
+          : def.kind === 'aegis_barrier' || def.kind === 'quantum_decoy'
+            ? defDomeGeo
+            : defPrismGeo;
+      const core = new THREE.Mesh(coreGeo, dCoreMat);
+      if (def.kind === 'aegis_barrier') {
+        core.scale.setScalar(1.05);
+      }
+      const shieldRing = new THREE.Mesh(defRingGeo, dRingMat);
+      shieldRing.rotation.x = Math.PI / 2;
+      dGroup.add(core, shieldRing);
+
+      if (def.kind === 'thorny_spines' || def.kind === 'prism_turret') {
+        const tip = new THREE.Mesh(defSpikeGeo, dCoreMat);
+        tip.scale.setScalar(0.65);
+        tip.rotation.x = Math.PI / 2;
+        tip.position.z = 0.22;
+        dGroup.add(tip);
+      }
+
+      const orbitRadius = Math.max(1.85, Math.min(4.8, def.orbitRadius || 2.3 + (idx % 3) * 0.55));
+      const baseAngle = (idx / Math.max(1, activeDefenses.length)) * Math.PI * 2;
+      dGroup.position.set(
+        Math.cos(baseAngle) * orbitRadius,
+        -0.35 + (idx % 3) * 0.32,
+        Math.sin(baseAngle) * orbitRadius
+      );
+      root.add(dGroup);
+
+      defenseRigs.push({
+        group: dGroup,
+        core,
+        shieldRing,
+        orbitRadius,
+        orbitSpeed: 0.35 + ((def.level ?? 1) % 4) * 0.09,
+        baseAngle,
+        kind: def.kind,
+        phase: idx * 1.4,
+      });
+    });
+  }
+
   const update = (elapsed: number, delta: number, tension = 50, voicePulse = 0) => {
     auroraUniforms.uTime.value = elapsed;
     auroraUniforms.uTension.value = Math.min(1, Math.max(0, tension / 100));
@@ -1137,6 +1260,22 @@ export function buildWorldEnvironmentRig(
         }
       }
     }
+
+    for (let i = 0; i < defenseRigs.length; i++) {
+      const d = defenseRigs[i];
+      const a = d.baseAngle + elapsed * d.orbitSpeed * (tension > 65 ? 1.35 : 1.0);
+      d.group.position.x = Math.cos(a) * d.orbitRadius;
+      d.group.position.z = Math.sin(a) * d.orbitRadius;
+      d.group.position.y = -0.35 + Math.sin(elapsed * 2.2 + d.phase) * 0.22;
+      d.core.rotation.y += delta * 1.5;
+      d.core.rotation.x = Math.sin(elapsed * 1.6 + d.phase) * 0.18;
+      const ringPulse =
+        d.kind === 'sonic_disruptor'
+          ? 0.9 + ((elapsed * 1.5 + d.phase) % 1) * 0.65
+          : 1 + Math.sin(elapsed * 3.0 + d.phase) * 0.12;
+      d.shieldRing.scale.setScalar(ringPulse);
+      d.shieldRing.rotation.z += delta * 1.1;
+    }
   };
 
   return {
@@ -1150,6 +1289,7 @@ export function buildWorldEnvironmentRig(
     arachnidRigs,
     communityRigs,
     predatorRigs,
+    defenseRigs,
     update,
     disposables: { geometries, materials, textures },
   };

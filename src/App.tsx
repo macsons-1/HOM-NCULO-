@@ -21,15 +21,18 @@ import {
 import {
   adoptBioFormRecord,
   applyFacialShiftToCreature,
+  applyInfiniteAdaptationRecord,
   approveAndSaveExperience,
   birthNaturalOffspring,
   completeSupervisorTaskRecord,
   createHomunculusSeed,
   deleteExperienceRecord,
   dismissReproductionPromptRecord,
+  engagePredatorCombatRecord,
   ensureUserProfile,
   eraseAllUserData,
   feedTrashItemDirectlyRecord,
+  forgeDefenseSystemRecord,
   installQuantumModuleRecord,
   loadAccessLogs,
   loadNotifications,
@@ -54,6 +57,7 @@ import {
 import {
   autonomousWorldStepApi,
   ecosystemSupervisorStepApi,
+  forgeInfiniteAdaptationApi,
   metabolicReactionApi,
   supervisorReviewApi,
 } from './services/apiClient';
@@ -86,6 +90,7 @@ import type {
   BioFormBlueprint,
   ConversationMessage,
   ConversationMode,
+  DefenseSystemKind,
   EcosystemSupervisorState,
   EvolutionSnapshot,
   ExpectationFocus,
@@ -1196,6 +1201,66 @@ export default function App() {
     }
   };
 
+  const handleForgeInfiniteAdaptation = async (forgedPayload?: any) => {
+    if (!session || !creature) return;
+    try {
+      let forged = forgedPayload;
+      if (!forged) {
+        try {
+          forged = await forgeInfiniteAdaptationApi({
+            creature,
+            activeDangerNames: (ecosystem.dangerousCreatures || []).map((d) => d.name),
+            worldExpansionTier: ecosystem.worldExpansionTier || creature.worldExpansionTier || 1,
+            includeDefenseSystem: true,
+          });
+        } catch {
+          forged = {
+            narrativeNote: 'Pulso evolutivo sintetizado para garantizar la supervivencia del espécimen.',
+            skill: {
+              id: `dyn-skill-${Date.now()}`,
+              title: 'Adaptación Dinámica Local',
+              description: 'Genera contramedidas automáticas ante fluctuaciones ambientales.',
+              category: 'supervivencia',
+              energyCost: 15,
+              unlockedAt: new Date().toISOString(),
+            },
+          };
+        }
+      }
+      const res = await applyInfiniteAdaptationRecord(session.uid, forged);
+      setCreature(res.creature);
+      setEcosystem(res.ecosystem);
+      showReactionBanner(`Adaptación infinita adquirida: ${forged.narrativeNote || 'Sincronizado'}`);
+    } catch (err) {
+      showReactionBanner(err instanceof Error ? err.message : 'Error al forjar adaptación infinita.');
+    }
+  };
+
+  const handleForgeDefenseSystem = async (preferredKind?: DefenseSystemKind, customTitle?: string) => {
+    if (!session) return;
+    try {
+      const res = await forgeDefenseSystemRecord(session.uid, preferredKind, customTitle);
+      setCreature(res.creature);
+      setEcosystem(res.ecosystem);
+      const defName = res.creature.defenseSystems?.[0]?.title || 'Sistema Defensivo';
+      showReactionBanner(`Sistema de defensa desplegado: ${defName}`);
+    } catch (err) {
+      showReactionBanner(err instanceof Error ? err.message : 'Error al desplegar sistema de defensa.');
+    }
+  };
+
+  const handleEngageCombat = async (dangerId: string) => {
+    if (!session) return;
+    try {
+      const res = await engagePredatorCombatRecord(session.uid, dangerId);
+      setCreature(res.creature);
+      setEcosystem(res.ecosystem);
+      showReactionBanner(`Combate táctico concluido: Victoria decisiva sobre la amenaza del ecosistema.`);
+    } catch (err) {
+      showReactionBanner(err instanceof Error ? err.message : 'Error al entablar combate táctico.');
+    }
+  };
+
   const handleDismissReproduction = async () => {
     const activeCreature = creatureRef.current || creature;
     if (!session || !activeCreature) return;
@@ -1378,6 +1443,9 @@ export default function App() {
               onAmbientObservationChange={setAmbientObservation}
               onRunSupervisorEcosystemCycle={handleRunEcosystemSupervisorCycle}
               onEvadeDangerousCreature={handleEvadeDangerousCreature}
+              onForgeInfiniteAdaptation={handleForgeInfiniteAdaptation}
+              onForgeDefenseSystem={handleForgeDefenseSystem}
+              onEngageCombat={handleEngageCombat}
               onGoToExperiences={() => {
                 setInLimbo(false);
                 setActiveTab('experiences');

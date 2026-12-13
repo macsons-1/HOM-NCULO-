@@ -6,8 +6,14 @@ import type {
   BioFormBlueprint,
   ConversationMode,
   ConverseResult,
+  DefenseSystemEntry,
+  DefenseSystemKind,
+  DynamicMutationEntry,
+  DynamicSkillEntry,
   ExperienceAIAnalysis,
   FacialObservationResult,
+  ForgedAdaptationResult,
+  HomunculusCreature,
   HomunculusDNA,
   LocomotionMode,
   NarrativeTensionAudit,
@@ -16,9 +22,15 @@ import type {
   SpeciesOriginCategory,
   SpontaneousSpeechResult,
   SupervisorAuditResult,
+  TraitKey,
   VoiceAnalysisResult,
   WorldStructureKind,
 } from '../src/types/homunculus.ts';
+import {
+  DEFENSE_ARCHETYPE_CATALOG,
+  forgeLocalDefenseSystem,
+  forgeLocalInfiniteAdaptation,
+} from '../src/engine/ecosystemEngine.ts';
 
 export const AI_MODEL_CONFIG = {
   reasoning: process.env.HOMUNCULO_MODEL_REASONING || 'gemini-4-hydrogen',
@@ -2505,6 +2517,168 @@ Emite:
     };
   }
 }
+
+export async function forgeInfiniteAdaptationGemini(input: {
+  creature: HomunculusCreature;
+  activeDangerNames: string[];
+  worldExpansionTier: number;
+  intentHint?: string;
+  includeDefenseSystem?: boolean;
+}): Promise<ForgedAdaptationResult> {
+  const localBase = forgeLocalInfiniteAdaptation({
+    creature: input.creature,
+    intentHint: input.intentHint,
+  });
+  const localDefense = input.includeDefenseSystem
+    ? forgeLocalDefenseSystem({ creature: input.creature, customTitle: input.intentHint })
+    : undefined;
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return { ...localBase, defenseSystem: localDefense };
+  }
+
+  const adaptModel = !isModelInCooldown(AI_MODEL_CONFIG.parallelFast)
+    ? AI_MODEL_CONFIG.parallelFast
+    : AI_MODEL_CONFIG.reasoning;
+
+  if (isModelInCooldown(adaptModel)) {
+    return { ...localBase, defenseSystem: localDefense };
+  }
+
+  try {
+    const ai = getClient();
+    const existingNames = (input.creature.dynamicSkills || []).slice(0, 12).map((s) => s.name);
+    const resp = await withRetry(
+      () =>
+        ai.models.generateContent({
+          model: adaptModel,
+          contents: `Eres la IA de Control Supervisora de HOMÚNCULO. Tu misión es diseñar una NUEVA HABILIDAD DE SUPERVIVENCIA INFINITA y una NUEVA MUTACIÓN BIOLÓGICA ESTRUCTURAL${
+            input.includeDefenseSystem ? ' junto con un SISTEMA DE DEFENSA TÁCTICO PROPIO' : ''
+          } para que la criatura sobreviva y luche en su entorno exponencialmente creciente.
+
+ESTADO:
+- Criatura: ${input.creature.name || input.creature.seedCode} | Nivel: ${input.creature.levelProgress?.level ?? 1} | Tier del Mundo: ${input.worldExpansionTier}
+- Peligros acechando: ${input.activeDangerNames.join(', ') || 'Entorno abismal en expansión'}
+- Habilidades previas (NO repitas ninguna): ${existingNames.join(', ') || 'Ninguna aún'}
+${input.intentHint ? `- Enfoque solicitado: "${input.intentHint}"` : ''}
+
+Responde en JSON en español con nombres originales e inmersivos.`,
+          config: {
+            systemInstruction:
+              'Genera adaptaciones evolutivas infinitas (nunca repitas habilidades previas) y sistemas de defensa orgánico-cuánticos.',
+            ...(adaptModel === AI_MODEL_CONFIG.reasoning
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                skillName: { type: Type.STRING },
+                skillDescription: { type: Type.STRING },
+                skillCategory: { type: Type.STRING },
+                traitSynergy: { type: Type.STRING },
+                effectSummary: { type: Type.STRING },
+                mutationName: { type: Type.STRING },
+                anatomicalPart: { type: Type.STRING },
+                mutationDescription: { type: Type.STRING },
+                defenseName: { type: Type.STRING },
+                defenseDescription: { type: Type.STRING },
+                defenseKind: { type: Type.STRING },
+                supervisorSummary: { type: Type.STRING },
+              },
+              required: [
+                'skillName',
+                'skillDescription',
+                'mutationName',
+                'mutationDescription',
+                'supervisorSummary',
+              ],
+            },
+          },
+        }),
+      1,
+      adaptModel
+    );
+
+    const p = extractAndParseJson<Record<string, unknown>>(resp.text ?? '{}');
+    const validTraits: TraitKey[] = [
+      'curiosity',
+      'resilience',
+      'empathy',
+      'creativity',
+      'prudence',
+      'independence',
+      'sociability',
+      'perseverance',
+      'openness',
+      'selfConfidence',
+    ];
+    const validParts: DynamicMutationEntry['anatomicalPart'][] = [
+      'carapace',
+      'tendrils',
+      'sensory_crown',
+      'biolum_organs',
+      'crystalline_spines',
+      'aura_shield',
+    ];
+    const validCats: DynamicSkillEntry['category'][] = [
+      'survival',
+      'defense',
+      'perception',
+      'mobility',
+      'adaptation',
+    ];
+
+    const skill: DynamicSkillEntry = {
+      ...localBase.skill,
+      name: String(p.skillName || localBase.skill.name).slice(0, 64),
+      description: String(p.skillDescription || localBase.skill.description).slice(0, 240),
+      category: validCats.includes(String(p.skillCategory) as DynamicSkillEntry['category'])
+        ? (String(p.skillCategory) as DynamicSkillEntry['category'])
+        : localBase.skill.category,
+      traitSynergy: validTraits.includes(String(p.traitSynergy) as TraitKey)
+        ? (String(p.traitSynergy) as TraitKey)
+        : localBase.skill.traitSynergy,
+      effectSummary: String(p.effectSummary || localBase.skill.effectSummary).slice(0, 120),
+    };
+
+    const mutation: DynamicMutationEntry = {
+      ...localBase.mutation,
+      name: String(p.mutationName || localBase.mutation.name).slice(0, 64),
+      anatomicalPart: validParts.includes(
+        String(p.anatomicalPart) as DynamicMutationEntry['anatomicalPart']
+      )
+        ? (String(p.anatomicalPart) as DynamicMutationEntry['anatomicalPart'])
+        : localBase.mutation.anatomicalPart,
+      description: String(p.mutationDescription || localBase.mutation.description).slice(0, 240),
+    };
+
+    let defenseSystem: DefenseSystemEntry | undefined = localDefense;
+    if (input.includeDefenseSystem && localDefense) {
+      const requestedKind = String(p.defenseKind) as DefenseSystemKind;
+      const arch = DEFENSE_ARCHETYPE_CATALOG.find((a) => a.kind === requestedKind);
+      defenseSystem = {
+        ...localDefense,
+        kind: arch ? arch.kind : localDefense.kind,
+        primaryHex: arch ? arch.baseHex : localDefense.primaryHex,
+        name: String(p.defenseName || localDefense.name).slice(0, 64),
+        description: String(p.defenseDescription || localDefense.description).slice(0, 220),
+      };
+    }
+
+    return {
+      skill,
+      mutation,
+      defenseSystem,
+      supervisorSummary: String(p.supervisorSummary || localBase.supervisorSummary).slice(0, 280),
+    };
+  } catch (err) {
+    markModelCooldown(adaptModel, err);
+    return { ...localBase, defenseSystem: localDefense };
+  }
+}
+
 
 
 

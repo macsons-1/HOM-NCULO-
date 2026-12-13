@@ -32,7 +32,13 @@ import {
   upgradeCreatureSkill,
   type QuantumModuleDef,
 } from '../engine/evolutionEngine';
-import { createInitialEcosystemState } from '../engine/ecosystemEngine';
+import {
+  applyInfiniteAdaptationToCreature,
+  computeExponentialArenaRadius,
+  createInitialEcosystemState,
+  engagePredatorWithDefenseSystems,
+  forgeLocalDefenseSystem,
+} from '../engine/ecosystemEngine';
 import type {
   AccessLog,
   AutonomousWorldCreationResult,
@@ -40,6 +46,7 @@ import type {
   ConversationMessage,
   ConversationMode,
   CreatureAttributes,
+  DefenseSystemKind,
   EcosystemSupervisorState,
   EvasionHistoryEntry,
   EvolutionSnapshot,
@@ -47,6 +54,7 @@ import type {
   Experience,
   ExperienceAIAnalysis,
   ExperienceCategory,
+  ForgedAdaptationResult,
   HomunculusCreature,
   LevelProgress,
   LocalUserWorkspace,
@@ -1942,4 +1950,260 @@ export async function recordDangerousCreatureEvasionRecord(
     ecosystem: nextEco,
   };
 }
+
+export async function applyInfiniteAdaptationRecord(
+  uid: string,
+  forged: ForgedAdaptationResult
+): Promise<{
+  creature: HomunculusCreature;
+  ecosystem: EcosystemSupervisorState;
+  summary: string;
+}> {
+  let ws = await loadUserWorkspace(uid);
+  if (!ws.creature) {
+    throw new Error('No hay Homúnculo activo para injertar habilidades infinitas.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const skill = forged.skill || {
+    id: `dyn-skill-${Date.now()}`,
+    title: 'Adaptación Cuántica',
+    description: 'Genera estabilidad ante estresores externos.',
+    category: 'supervivencia',
+    energyCost: 10,
+    unlockedAt: nowIso,
+  };
+  const mutation = forged.mutation || {
+    id: `dyn-mut-${Date.now()}`,
+    traitKey: 'resilience' as TraitKey,
+    delta: 5,
+    reason: 'Adaptación espontánea.',
+    appliedAt: nowIso,
+  };
+  const summary = forged.supervisorSummary || forged.narrativeNote || 'Pulso de adaptación asimilado con éxito.';
+
+  let updatedCreature = applyInfiniteAdaptationToCreature(
+    ws.creature,
+    skill,
+    mutation,
+    nowIso
+  );
+
+  if (forged.defenseSystem) {
+    const prevDefs = updatedCreature.defenseSystems || [];
+    updatedCreature = {
+      ...updatedCreature,
+      defenseSystems: [forged.defenseSystem, ...prevDefs].slice(0, 64),
+    };
+  }
+
+  const curProg = updatedCreature.levelProgress ?? createInitialLevelProgress();
+  const { nextProgress } = grantXpAndBiomass(curProg, 16, 6);
+  const nextTier = Math.max(
+    updatedCreature.worldExpansionTier ?? 1,
+    ws.ecosystemState?.worldExpansionTier ?? 1
+  );
+  const nextRadius = computeExponentialArenaRadius(
+    nextTier,
+    (updatedCreature.dynamicSkills || []).length,
+    (updatedCreature.defenseSystems || []).length,
+    ws.worldNodes.length
+  );
+
+  updatedCreature = {
+    ...updatedCreature,
+    levelProgress: nextProgress,
+    worldExpansionTier: nextTier,
+    worldArenaRadius: nextRadius,
+    updatedAt: nowIso,
+  };
+
+  const prevEco = ws.ecosystemState || createInitialEcosystemState();
+  const nextEco: EcosystemSupervisorState = {
+    ...prevEco,
+    worldExpansionTier: nextTier,
+    worldArenaRadius: nextRadius,
+    lastSupervisorCycleIso: nowIso,
+    supervisorDirective: `${summary} Radio del mundo expandido a ${nextRadius.toFixed(1)}m (Tier ${nextTier}).`,
+  };
+
+  ws.creature = updatedCreature;
+  ws.ecosystemState = nextEco;
+  ws = appendAccessLog(
+    ws,
+    uid,
+    'Adaptación infinita IA',
+    `${summary} (+16 XP · Mundo Tier ${nextTier})`
+  );
+  ws = appendNotification(
+    ws,
+    uid,
+    `Nueva habilidad infinita: ${skill.title || skill.name || 'Adaptación'}`,
+    `${mutation.reason || 'Mutación'} injertada. Mundo expandido a ${nextRadius.toFixed(1)}m.`
+  );
+  await saveUserWorkspace(uid, ws);
+
+  return {
+    creature: updatedCreature,
+    ecosystem: nextEco,
+    summary,
+  };
+}
+
+export async function forgeDefenseSystemRecord(
+  uid: string,
+  preferredKind?: DefenseSystemKind,
+  customTitle?: string
+): Promise<{
+  creature: HomunculusCreature;
+  ecosystem: EcosystemSupervisorState;
+  summary: string;
+}> {
+  let ws = await loadUserWorkspace(uid);
+  if (!ws.creature) {
+    throw new Error('No hay Homúnculo activo para forjar un sistema de defensa.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const newDefense = forgeLocalDefenseSystem({
+    creature: ws.creature,
+    preferredKind,
+    customTitle,
+  });
+
+  const nextDefenses = [newDefense, ...(ws.creature.defenseSystems || [])].slice(0, 64);
+  const prevTier = Math.max(ws.creature.worldExpansionTier ?? 1, ws.ecosystemState?.worldExpansionTier ?? 1);
+  const nextTier = prevTier + 1;
+  const nextRadius = computeExponentialArenaRadius(
+    nextTier,
+    (ws.creature.dynamicSkills || []).length,
+    nextDefenses.length,
+    ws.worldNodes.length
+  );
+
+  const curProg = ws.creature.levelProgress ?? createInitialLevelProgress();
+  const { nextProgress } = grantXpAndBiomass(curProg, 14, 4);
+
+  const updatedCreature: HomunculusCreature = {
+    ...ws.creature,
+    defenseSystems: nextDefenses,
+    worldExpansionTier: nextTier,
+    worldArenaRadius: nextRadius,
+    levelProgress: nextProgress,
+    updatedAt: nowIso,
+  };
+
+  const prevEco = ws.ecosystemState || createInitialEcosystemState();
+  const nextEco: EcosystemSupervisorState = {
+    ...prevEco,
+    worldExpansionTier: nextTier,
+    worldArenaRadius: nextRadius,
+    globalTension: Math.max(12, prevEco.globalTension - 6),
+    lastSupervisorCycleIso: nowIso,
+    supervisorDirective: `Defensa activa desplegada: "${newDefense.name}" (Poder ${newDefense.power}). El hábitat crece a Tier ${nextTier} (${nextRadius.toFixed(1)}m).`,
+  };
+
+  const summary = `${newDefense.name} desplegada (Poder ${newDefense.power}) · Mundo Tier ${nextTier} (${nextRadius.toFixed(1)}m).`;
+  ws.creature = updatedCreature;
+  ws.ecosystemState = nextEco;
+  ws = appendAccessLog(ws, uid, 'Sistema de defensa forjado', summary);
+  ws = appendNotification(ws, uid, `Defensa desplegada: ${newDefense.name}`, summary);
+  await saveUserWorkspace(uid, ws);
+
+  return {
+    creature: updatedCreature,
+    ecosystem: nextEco,
+    summary,
+  };
+}
+
+export async function engagePredatorCombatRecord(
+  uid: string,
+  dangerId: string
+): Promise<{
+  victory: boolean;
+  combatSummary: string;
+  creature: HomunculusCreature;
+  ecosystem: EcosystemSupervisorState;
+}> {
+  let ws = await loadUserWorkspace(uid);
+  if (!ws.creature) {
+    throw new Error('No hay Homúnculo activo para combatir en el ecosistema.');
+  }
+
+  const prevEco = ws.ecosystemState || createInitialEcosystemState();
+  const danger = prevEco.dangerousCreatures.find((d) => d.id === dangerId);
+  if (!danger) {
+    throw new Error('No se encontró la amenaza seleccionada en el ecosistema.');
+  }
+
+  const outcome = engagePredatorWithDefenseSystems(ws.creature, danger, prevEco);
+  const nowIso = new Date().toISOString();
+
+  const curProg = ws.creature.levelProgress ?? createInitialLevelProgress();
+  const { nextProgress } = grantXpAndBiomass(curProg, outcome.xpReward, outcome.biomassReward);
+
+  const updatedCreature: HomunculusCreature = {
+    ...ws.creature,
+    defenseSystems: outcome.updatedDefenses,
+    worldExpansionTier: outcome.nextTier,
+    worldArenaRadius: outcome.nextRadius,
+    levelProgress: nextProgress,
+    updatedAt: nowIso,
+  };
+
+  const historyEntry: EvasionHistoryEntry[] = outcome.victory
+    ? [
+        {
+          id: createId('combat'),
+          creatureName: danger.name,
+          memoryTitle: `Defensa Activa (${(outcome.updatedDefenses[0]?.name || 'Sistema de Defensa').slice(0, 40)})`,
+          lessonUsed: outcome.combatSummary,
+          evadedAtIso: nowIso,
+          biomassReward: outcome.biomassReward,
+          xpReward: outcome.xpReward,
+        },
+        ...prevEco.evasionHistory,
+      ].slice(0, 40)
+    : prevEco.evasionHistory;
+
+  const nextEco: EcosystemSupervisorState = {
+    ...prevEco,
+    globalTension: outcome.newTension,
+    activeDangerId: outcome.nextDangers.find((d) => !d.isEvaded)?.id,
+    dangerousCreatures: outcome.nextDangers,
+    evasionHistory: historyEntry,
+    worldExpansionTier: outcome.nextTier,
+    worldArenaRadius: outcome.nextRadius,
+    combatVictories: (prevEco.combatVictories ?? 0) + (outcome.victory ? 1 : 0),
+    lastSupervisorCycleIso: nowIso,
+    supervisorDirective: outcome.combatSummary,
+  };
+
+  ws.creature = updatedCreature;
+  ws.ecosystemState = nextEco;
+  ws = appendAccessLog(
+    ws,
+    uid,
+    outcome.victory ? 'Victoria defensiva en hábitat' : 'Choque defensivo en hábitat',
+    outcome.combatSummary
+  );
+  if (outcome.victory) {
+    ws = appendNotification(
+      ws,
+      uid,
+      `Depredador repelido: ${danger.name}`,
+      outcome.combatSummary
+    );
+  }
+  await saveUserWorkspace(uid, ws);
+
+  return {
+    victory: outcome.victory,
+    combatSummary: outcome.combatSummary,
+    creature: updatedCreature,
+    ecosystem: nextEco,
+  };
+}
+
 

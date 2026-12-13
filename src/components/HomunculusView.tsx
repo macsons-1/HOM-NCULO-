@@ -56,6 +56,7 @@ import type {
   AmbientObservationContext,
   BioFormBlueprint,
   ConversationMessage,
+  DefenseSystemKind,
   EcosystemSupervisorState,
   EvolutionSnapshot,
   ExpectationFocus,
@@ -114,6 +115,9 @@ interface HomunculusViewProps {
   onApplyFacialShift: (shift: Partial<Record<TraitKey, number>>, summary?: string) => Promise<void>;
   onGoToExperiences: () => void;
   onAskProactiveQuestion: () => void;
+  onForgeInfiniteAdaptation?: (forged?: any) => Promise<void>;
+  onForgeDefenseSystem?: (kind?: DefenseSystemKind, title?: string) => Promise<void>;
+  onEngageCombat?: (dangerId: string) => Promise<void>;
 }
 
 const EMPTY_QUANTUM_MODULES: string[] = [];
@@ -181,6 +185,9 @@ export function HomunculusView({
   onApplyFacialShift,
   onGoToExperiences,
   onAskProactiveQuestion,
+  onForgeInfiniteAdaptation,
+  onForgeDefenseSystem,
+  onEngageCombat,
 }: HomunculusViewProps) {
   const [cameraPreset, setCameraPreset] = useState<'front' | 'orbit' | 'top' | 'close' | 'world'>('front');
   const [renderMode, setRenderMode] = useState<'anatomical' | 'organic' | 'arena'>('anatomical');
@@ -1821,6 +1828,9 @@ export function HomunculusView({
               isLoading={ecosystemLoading}
               onRunSupervisorCycle={onRunSupervisorEcosystemCycle || (async () => {})}
               onEvadeDanger={onEvadeDangerousCreature || (async () => {})}
+              onForgeInfiniteAdaptation={onForgeInfiniteAdaptation || (async () => {})}
+              onForgeDefenseSystem={onForgeDefenseSystem || (async () => {})}
+              onEngageCombat={onEngageCombat || (async () => {})}
               onClose={() => setEcosystemPanelOpen(false)}
             />
           </div>

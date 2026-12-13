@@ -8,6 +8,11 @@ import type {
   CreatureAttributes,
   ExperienceAIAnalysis,
   FacialObservationResult,
+  ForgedAdaptationResult,
+  GitHubRepoSummary,
+  GitHubRobotRun,
+  GitHubSyncStatus,
+  HomunculusCreature,
   HomunculusDNA,
   LevelProgress,
   MetabolicReactionResult,
@@ -267,3 +272,92 @@ export function ecosystemSupervisorStepApi(payload: {
 }> {
   return postJson('/api/ai/ecosystem-step', payload);
 }
+
+export function forgeInfiniteAdaptationApi(payload: {
+  creature: HomunculusCreature;
+  activeDangerNames: string[];
+  worldExpansionTier: number;
+  intentHint?: string;
+  includeDefenseSystem?: boolean;
+}): Promise<ForgedAdaptationResult> {
+  return postJson('/api/ai/forge-adaptation', payload, 25000);
+}
+
+async function fetchGitHubJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...options,
+    headers: {
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Error GitHub (${res.status})`);
+  }
+  return data as T;
+}
+
+export function getGitHubAuthUrlApi(): Promise<{ url: string }> {
+  return fetchGitHubJson('/api/auth/url');
+}
+
+export function getGitHubStatusApi(): Promise<GitHubSyncStatus> {
+  return fetchGitHubJson('/api/auth/status');
+}
+
+export function logoutGitHubApi(): Promise<{ ok: boolean }> {
+  return fetchGitHubJson('/api/auth/logout', { method: 'POST' });
+}
+
+export function listGitHubReposApi(): Promise<{ repos: GitHubRepoSummary[] }> {
+  return fetchGitHubJson('/api/github/repos');
+}
+
+export function syncServerToGitHubApi(payload: {
+  owner: string;
+  repo: string;
+  branch?: string;
+  commitMessage?: string;
+  includeFullSource?: boolean;
+}): Promise<{
+  commitSha: string;
+  commitUrl: string;
+  filesSynced: number;
+  branch: string;
+}> {
+  return fetchGitHubJson('/api/github/sync-server', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function triggerGraphicRobotApi(payload: {
+  owner: string;
+  repo: string;
+  ref?: string;
+  instruccionGeneral: string;
+  modelo?: 'gemini-2.5-flash' | 'gemini-2.5-pro';
+  mundo?: boolean;
+  piel?: boolean;
+  homunculo?: boolean;
+  panel?: boolean;
+}): Promise<{ dispatched: boolean; workflowUrl: string }> {
+  return fetchGitHubJson('/api/github/trigger-graphic-robot', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getGraphicRobotRunsApi(
+  owner: string,
+  repo: string
+): Promise<{
+  runs: GitHubRobotRun[];
+  openRobotPrs: Array<{ number: number; title: string; htmlUrl: string; branch: string }>;
+}> {
+  const params = new URLSearchParams({ owner, repo });
+  return fetchGitHubJson(`/api/github/robot-runs?${params.toString()}`);
+}
+

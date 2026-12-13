@@ -29,6 +29,7 @@ import {
   type AutonomousMindSnapshot,
 } from '../engine/autonomousMindEngine';
 import type {
+  DefenseSystemEntry,
   EcosystemSupervisorState,
   IdentityTraits,
   OffspringEntity,
@@ -79,6 +80,9 @@ export interface HomunculusMaster3DProps {
   worldNodes?: WorldStructureNode[];
   offspring?: OffspringEntity[];
   quantumModules?: string[];
+  defenseSystems?: DefenseSystemEntry[];
+  worldArenaRadius?: number;
+  worldExpansionTier?: number;
   inLimbo?: boolean;
   isResting?: boolean;
   externalGaze?: { x: number; y: number } | null;
@@ -251,6 +255,9 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   worldNodes = [],
   offspring = [],
   quantumModules = [],
+  defenseSystems = [],
+  worldArenaRadius,
+  worldExpansionTier,
   inLimbo = false,
   isResting = false,
   externalGaze = null,
@@ -263,6 +270,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   const ecosystemRef = useRef<EcosystemSupervisorState | undefined>(ecosystem);
   const traitsRef = useRef<IdentityTraits | undefined>(traits);
   const offspringRef = useRef<OffspringEntity[]>(offspring);
+  const defenseSystemsRef = useRef<DefenseSystemEntry[]>(defenseSystems);
+  const arenaRadiusRef = useRef<number>(worldArenaRadius ?? ecosystem?.worldArenaRadius ?? 8.6);
   const isRestingRef = useRef<boolean>(isResting);
   const externalGazeRef = useRef<{ x: number; y: number } | null>(externalGaze);
   const onTapRef = useRef(onCreatureTap);
@@ -280,6 +289,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   ecosystemRef.current = ecosystem;
   traitsRef.current = traits;
   offspringRef.current = offspring;
+  defenseSystemsRef.current = defenseSystems;
+  arenaRadiusRef.current = Math.max(8.6, worldArenaRadius ?? ecosystem?.worldArenaRadius ?? 8.6);
   isRestingRef.current = isResting;
   externalGazeRef.current = externalGaze;
   onTapRef.current = onCreatureTap;
@@ -468,7 +479,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       inLimbo,
       0,
       stateRef.current.accentGlowColor,
-      ecosystemRef.current
+      ecosystemRef.current,
+      {
+        worldArenaRadius: arenaRadiusRef.current,
+        worldExpansionTier: worldExpansionTier ?? ecosystemRef.current?.worldExpansionTier,
+        defenseSystems: defenseSystemsRef.current,
+      }
     );
     initialWorldRig.root.position.y = 0.36;
     worldRigRef.current = initialWorldRig;
@@ -788,8 +804,9 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         manualOverrideTimer = Math.max(0, manualOverrideTimer - delta);
       }
 
+      const dynamicLimit = Math.min(7.5, Math.max(2.8, arenaRadiusRef.current * 0.32));
       const mindSnap = mindRef.current.thinkAndAct(delta, elapsed, sensors, {
-        arenaLimit: 2.8,
+        arenaLimit: dynamicLimit,
         allowLocomotion: !manualGuided,
         isResting: isRestingRef.current,
       });
@@ -953,8 +970,11 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     worldNodes.map((n) => `${n.id}:${n.scale}:${n.primaryHex}`).join('|'),
     offspring.map((o) => o.id).join('|'),
     quantumModules.join('|'),
+    defenseSystems.map((d) => `${d.id}:${d.level}:${d.active ? 1 : 0}`).join('|'),
+    String(worldArenaRadius ?? ecosystem?.worldArenaRadius ?? 8.6),
+    String(worldExpansionTier ?? ecosystem?.worldExpansionTier ?? 1),
     inLimbo ? '1' : '0',
-    state.accentGlowColor,
+    String(state.accentGlowColor),
     ecosystem?.lastSupervisorCycleIso || '',
     ecosystem?.dangerousCreatures.map((d) => `${d.id}:${d.isEvaded ? 1 : 0}`).join('|') || '',
     ecosystem?.consciousEntities.map((e) => e.id).join('|') || '',
@@ -981,7 +1001,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       inLimbo,
       0,
       state.accentGlowColor,
-      ecosystem
+      ecosystem,
+      {
+        worldArenaRadius,
+        worldExpansionTier,
+        defenseSystems,
+      }
     );
     nextWorldRig.root.position.y = 0.36;
     worldRigRef.current = nextWorldRig;

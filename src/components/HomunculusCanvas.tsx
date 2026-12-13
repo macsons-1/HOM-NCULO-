@@ -33,6 +33,7 @@ import {
 import type {
   BioFormBlueprint,
   CreatureAttributes,
+  DefenseSystemEntry,
   EcosystemSupervisorState,
   EvolutionStage,
   IdentityTraits,
@@ -49,6 +50,9 @@ interface HomunculusCanvasProps {
   worldNodes?: WorldStructureNode[];
   offspring?: OffspringEntity[];
   quantumModules?: string[];
+  defenseSystems?: DefenseSystemEntry[];
+  worldArenaRadius?: number;
+  worldExpansionTier?: number;
   attributes?: CreatureAttributes;
   traits?: IdentityTraits;
   level?: number;
@@ -181,6 +185,9 @@ export function HomunculusCanvas(props: HomunculusCanvasProps) {
         worldNodes={props.worldNodes}
         offspring={props.offspring}
         quantumModules={props.quantumModules}
+        defenseSystems={props.defenseSystems}
+        worldArenaRadius={props.worldArenaRadius}
+        worldExpansionTier={props.worldExpansionTier}
         inLimbo={props.inLimbo}
         isResting={props.isResting}
         externalGaze={props.externalGaze}
@@ -202,6 +209,9 @@ function ProceduralHomunculusCanvas({
   worldNodes = [],
   offspring = [],
   quantumModules = [],
+  defenseSystems = [],
+  worldArenaRadius,
+  worldExpansionTier,
   attributes,
   traits,
   level = 1,
@@ -495,7 +505,12 @@ function ProceduralHomunculusCanvas({
       inLimbo,
       morphology.emotionalValence ?? 0,
       morphology.worldTintHex,
-      ecosystem
+      ecosystem,
+      {
+        worldArenaRadius,
+        worldExpansionTier,
+        defenseSystems,
+      }
     );
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
@@ -894,6 +909,9 @@ function ProceduralHomunculusCanvas({
     worldNodes.map((n) => `${n.id}:${n.scale}:${n.primaryHex}`).join('|'),
     offspring.map((o) => o.id).join('|'),
     quantumModules.join('|'),
+    defenseSystems.map((d) => `${d.id}:${d.level}:${d.active ? 1 : 0}`).join('|'),
+    String(worldArenaRadius ?? ecosystem?.worldArenaRadius ?? 8.6),
+    String(worldExpansionTier ?? ecosystem?.worldExpansionTier ?? 1),
     inLimbo ? '1' : '0',
     String(morphology.emotionalValence ?? 0),
     morphology.worldTintHex || '',
@@ -924,7 +942,12 @@ function ProceduralHomunculusCanvas({
       inLimbo,
       morphology.emotionalValence ?? 0,
       latestColor,
-      ecosystem
+      ecosystem,
+      {
+        worldArenaRadius,
+        worldExpansionTier,
+        defenseSystems,
+      }
     );
     worldRigRef.current = nextWorldRig;
     scene.add(nextWorldRig.root);

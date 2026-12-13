@@ -294,6 +294,11 @@ export interface HomunculusCreature {
   formMutationCount?: number;
   dominantEssence: string;
   dna: HomunculusDNA;
+  dynamicSkills?: DynamicSkillEntry[];
+  dynamicMutations?: DynamicMutationEntry[];
+  defenseSystems?: DefenseSystemEntry[];
+  worldExpansionTier?: number;
+  worldArenaRadius?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -613,7 +618,111 @@ export interface EcosystemSupervisorState {
   supervisorDirective: string;
   lastSupervisorCycleIso: string;
   evasionHistory: EvasionHistoryEntry[];
+  worldArenaRadius?: number;
+  worldExpansionTier?: number;
+  combatVictories?: number;
 }
+
+export type DefenseSystemKind =
+  | 'aegis_barrier'
+  | 'thorny_spines'
+  | 'sonic_disruptor'
+  | 'prism_turret'
+  | 'quantum_decoy'
+  | 'bio_counterpulse';
+
+export interface DefenseSystemEntry {
+  id: string;
+  kind: DefenseSystemKind;
+  title: string;
+  name?: string;
+  description: string;
+  integrity: number; // 0..100
+  powerLevel: number;
+  power?: number;
+  level?: number;
+  orbitRadius?: number;
+  durability?: number;
+  maxDurability?: number;
+  primaryHex: string;
+  active: boolean;
+  createdAt: string;
+  createdAtIso?: string;
+}
+
+export interface DynamicSkillEntry {
+  id: string;
+  title: string;
+  name?: string;
+  description: string;
+  category: string;
+  energyCost: number;
+  effectSummary?: string;
+  powerScore?: number;
+  tier?: number;
+  traitSynergy?: any;
+  createdBy?: string;
+  unlockedAt: string;
+  createdAtIso?: string;
+}
+
+export interface DynamicMutationEntry {
+  id: string;
+  title?: string;
+  name?: string;
+  description?: string;
+  traitKey: TraitKey;
+  delta: number;
+  reason: string;
+  anatomicalPart?: string;
+  traitBonus?: number;
+  morphologyDeltas?: Partial<MorphologyParams> & Record<string, any>;
+  appliedAt: string;
+  createdAtIso?: string;
+}
+
+export interface ForgedAdaptationResult {
+  skill?: DynamicSkillEntry;
+  mutation?: DynamicMutationEntry;
+  defense?: DefenseSystemEntry;
+  defenseSystem?: DefenseSystemEntry;
+  narrativeNote?: string;
+  supervisorSummary?: string;
+  nextTier?: number;
+}
+
+export interface GitHubRepoSummary {
+  id: number;
+  name?: string;
+  full_name?: string;
+  fullName?: string;
+  private: boolean;
+  html_url?: string;
+  default_branch?: string;
+  defaultBranch?: string;
+}
+
+export interface GitHubRobotRun {
+  id: number;
+  name?: string;
+  status: string;
+  conclusion: string | null;
+  html_url?: string;
+  headBranch?: string;
+  created_at?: string;
+}
+
+export interface GitHubSyncStatus {
+  synced: boolean;
+  configured?: boolean;
+  connected?: boolean;
+  user?: any;
+  commitSha?: string;
+  repoFullName?: string;
+  message?: string;
+}
+
+
 
 export interface LocalUserWorkspace {
   version: 'homunculo_archive_v2';

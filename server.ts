@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { verifyLocalSession, type LocalSessionRequest } from './server/authMiddleware.ts';
@@ -11,6 +13,7 @@ import {
   converseWithHomunculusGemini,
   detectContradictionsGemini,
   evaluateCreatureAndAssignTasksGemini,
+  forgeInfiniteAdaptationGemini,
   generateAutonomousWorldStepGemini,
   generateMetabolicReactionGemini,
   generateProactiveQuestionGemini,
@@ -20,8 +23,28 @@ import {
   synthesizeBioFormWithFourAIs,
   transcribeAudioWithGemini,
 } from './server/geminiService.ts';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSessionToken,
+  getRedirectUri,
+  getSessionToken,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveSessionToken,
+} from './server/oauthHelpers.ts';
+import {
+  fetchGitHubUser,
+  fetchGraphicRobotStatus,
+  listGitHubRepos,
+  syncWorkspaceToGitHubRepo,
+  triggerGraphicRobotWorkflow,
+} from './server/githubService.ts';
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3000);
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif']);
@@ -36,6 +59,213 @@ function isValidMediaMime(mime: unknown, allowlist: Set<string>): mime is string
 }
 
 app.use(express.json({ limit: '30mb' }));
+app.use(cookieParser());
+
+const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const GITHUB_SCOPE = 'repo workflow read:user';
+
+const BASE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/',
+};
+
+const STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+
+app.get('/api/auth/url', (_req: Request, res: Response) => {
+  const clientId = process.env['GITHUB_CLIENT_ID'];
+  if (!clientId) {
+    res.status(500).json({ error: 'GITHUB_CLIENT_ID no está configurado en Settings > Secrets.' });
+    return;
+  }
+
+  const { state, nonce } = createOAuthState();
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...STATE_COOKIE_BASE,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getRedirectUri('/auth/callback'),
+    response_type: 'code',
+    scope: GITHUB_SCOPE,
+    state,
+  });
+  res.json({ url: `${GITHUB_AUTHORIZE_URL}?${params.toString()}` });
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+  const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+  res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+  if (error || !code || !consumeOAuthState(state, stateNonce)) {
+    res.status(400).type('html').send(renderOAuthCallbackHtml(false, error || 'Invalid OAuth state'));
+    return;
+  }
+
+  try {
+    const tokenResp = await fetch(GITHUB_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: process.env['GITHUB_CLIENT_ID'] || '',
+        client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+        code,
+        redirect_uri: getRedirectUri('/auth/callback'),
+      }),
+    });
+
+    const tokenData = (await tokenResp.json()) as { access_token?: string; error?: string };
+    if (!tokenResp.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error || 'Token exchange failed');
+    }
+
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    saveSessionToken(sessionId, tokenData.access_token);
+    res.cookie(SESSION_COOKIE_NAME, sessionId, {
+      ...BASE_COOKIE_OPTIONS,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    res.type('html').send(renderOAuthCallbackHtml(true));
+  } catch (err) {
+    console.error('GitHub OAuth callback error:', err);
+    res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange failed'));
+  }
+});
+
+app.get('/api/auth/status', async (req: Request, res: Response) => {
+  const configured = Boolean(process.env['GITHUB_CLIENT_ID'] && process.env['GITHUB_CLIENT_SECRET']);
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const token = getSessionToken(sid);
+  if (!token) {
+    res.json({ connected: false, configured, user: null });
+    return;
+  }
+  try {
+    const user = await fetchGitHubUser(token);
+    res.json({ connected: true, configured, user });
+  } catch {
+    deleteSessionToken(sid);
+    res.json({ connected: false, configured, user: null });
+  }
+});
+
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  if (!isAllowedRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Origen no permitido.' });
+    return;
+  }
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  deleteSessionToken(sid);
+  res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  res.json({ ok: true });
+});
+
+app.get('/api/github/repos', async (req: Request, res: Response) => {
+  const token = getSessionToken(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+  if (!token) {
+    res.status(401).json({ error: 'Conecta tu cuenta de GitHub primero.' });
+    return;
+  }
+  try {
+    const repos = await listGitHubRepos(token);
+    res.json({ repos });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error listando repositorios.' });
+  }
+});
+
+app.get('/api/github/robot-runs', async (req: Request, res: Response) => {
+  const token = getSessionToken(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+  if (!token) {
+    res.status(401).json({ error: 'Conecta tu cuenta de GitHub primero.' });
+    return;
+  }
+  const owner = typeof req.query['owner'] === 'string' ? req.query['owner'] : '';
+  const repo = typeof req.query['repo'] === 'string' ? req.query['repo'] : '';
+  if (!owner || !repo) {
+    res.status(400).json({ error: 'Propietario y repositorio son obligatorios.' });
+    return;
+  }
+  try {
+    const status = await fetchGraphicRobotStatus({ token, owner, repo });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error consultando Robot 3D.' });
+  }
+});
+
+app.post('/api/github/sync-server', async (req: Request, res: Response) => {
+  if (!isAllowedRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Origen no permitido.' });
+    return;
+  }
+  const token = getSessionToken(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+  if (!token) {
+    res.status(401).json({ error: 'Conecta tu cuenta de GitHub primero.' });
+    return;
+  }
+  try {
+    const body = req.body || {};
+    const result = await syncWorkspaceToGitHubRepo({
+      token,
+      owner: String(body.owner || ''),
+      repo: String(body.repo || ''),
+      branch: typeof body.branch === 'string' ? body.branch : undefined,
+      commitMessage: typeof body.commitMessage === 'string' ? body.commitMessage : undefined,
+      includeFullSource: body.includeFullSource !== false,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error sincronizando servidor con GitHub.' });
+  }
+});
+
+app.post('/api/github/trigger-graphic-robot', async (req: Request, res: Response) => {
+  if (!isAllowedRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Origen no permitido.' });
+    return;
+  }
+  const token = getSessionToken(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+  if (!token) {
+    res.status(401).json({ error: 'Conecta tu cuenta de GitHub primero.' });
+    return;
+  }
+  try {
+    const body = req.body || {};
+    const result = await triggerGraphicRobotWorkflow({
+      token,
+      owner: String(body.owner || ''),
+      repo: String(body.repo || ''),
+      ref: typeof body.ref === 'string' ? body.ref : undefined,
+      instruccionGeneral: String(body.instruccionGeneral || ''),
+      modelo: body.modelo === 'gemini-2.5-pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash',
+      mundo: body.mundo !== false,
+      piel: body.piel !== false,
+      homunculo: body.homunculo !== false,
+      panel: body.panel !== false,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error lanzando Robot Maestro Gráfico 3D.' });
+  }
+});
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
@@ -473,6 +703,30 @@ app.post('/api/ai/ecosystem-step', verifyLocalSession, async (req: LocalSessionR
   } catch (err) {
     console.error('Error in ecosystem supervisor step:', err);
     const message = err instanceof Error ? err.message : 'Error coordinando ecosistema con IA supervisora.';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/ai/forge-adaptation', verifyLocalSession, async (req: LocalSessionRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    if (!body.creature || !body.creature.dna) {
+      res.status(400).json({ error: 'Se requiere la criatura activa para sintetizar mutación y habilidades.' });
+      return;
+    }
+    const result = await forgeInfiniteAdaptationGemini({
+      creature: body.creature,
+      activeDangerNames: Array.isArray(body.activeDangerNames)
+        ? body.activeDangerNames.map((n: unknown) => String(n).slice(0, 60)).slice(0, 8)
+        : [],
+      worldExpansionTier: Math.max(1, Number(body.worldExpansionTier || 1)),
+      intentHint: typeof body.intentHint === 'string' ? body.intentHint.slice(0, 140) : undefined,
+      includeDefenseSystem: Boolean(body.includeDefenseSystem),
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('Error forging infinite adaptation:', err);
+    const message = err instanceof Error ? err.message : 'Error sintetizando adaptación infinita.';
     res.status(500).json({ error: message });
   }
 });
