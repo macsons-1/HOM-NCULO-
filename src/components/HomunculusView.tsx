@@ -142,6 +142,393 @@ function formatRemainingTime(ms: number): string {
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
+interface SpatialSoundSystem {
+  ctx: AudioContext;
+  masterGain: GainNode;
+  compressor: DynamicsCompressorNode;
+  panner: PannerNode;
+  convolver: ConvolverNode;
+  reverbGain: GainNode;
+  heartbeatGain: GainNode;
+  breathGain: GainNode;
+  droneGain: GainNode;
+  noiseSource: AudioBufferSourceNode | null;
+  droneOsc1: OscillatorNode | null;
+  droneOsc2: OscillatorNode | null;
+  heartbeatInterval: number | null;
+  breathAnimId: number | null;
+  active: boolean;
+  dispose: () => void;
+  setMuted: (muted: boolean) => void;
+  updateBioState: (valence: number, tension: number, isResting: boolean) => void;
+  triggerSpatialPulse: (px: number, py: number, intensity?: number) => void;
+}
+
+function buildProceduralReverbBuffer(ctx: AudioContext, seconds = 1.4, decay = 2.8): AudioBuffer {
+  const length = Math.floor(ctx.sampleRate * seconds);
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+  for (let i = 0; i < length; i++) {
+    const factor = Math.exp((-i / length) * decay);
+    left[i] = (Math.random() * 2 - 1) * factor * 0.45;
+    right[i] = (Math.random() * 2 - 1) * factor * 0.45;
+  }
+  return buffer;
+}
+
+function buildPinkNoiseBuffer(ctx: AudioContext, seconds = 3.0): AudioBuffer {
+  const length = Math.floor(ctx.sampleRate * seconds);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  let b4 = 0;
+  let b5 = 0;
+  let b6 = 0;
+  for (let i = 0; i < length; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.08;
+    b6 = white * 0.115926;
+  }
+  return buffer;
+}
+
+function initSpatialSoundSystem(isInitiallyMuted: boolean): SpatialSoundSystem | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtxClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxClass) return null;
+
+  try {
+    const ctx = new AudioCtxClass();
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-16, ctx.currentTime);
+    compressor.knee.setValueAtTime(24, ctx.currentTime);
+    compressor.ratio.setValueAtTime(10, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+    compressor.release.setValueAtTime(0.24, ctx.currentTime);
+
+    const masterGain = ctx.createGain();
+    const initialMasterLevel = isInitiallyMuted ? 0.0001 : 0.28;
+    masterGain.gain.setValueAtTime(initialMasterLevel, ctx.currentTime);
+
+    const convolver = ctx.createConvolver();
+    try {
+      convolver.buffer = buildProceduralReverbBuffer(ctx, 1.3, 3.2);
+    } catch {
+      // Reverb fallback
+    }
+
+    const reverbGain = ctx.createGain();
+    reverbGain.gain.setValueAtTime(0.18, ctx.currentTime);
+
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = 1.0;
+    panner.maxDistance = 100.0;
+    panner.rolloffFactor = 1.1;
+    panner.coneInnerAngle = 360;
+
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(0, ctx.currentTime);
+      panner.positionY.setValueAtTime(0.1, ctx.currentTime);
+      panner.positionZ.setValueAtTime(1.8, ctx.currentTime);
+    } else {
+      panner.setPosition(0, 0.1, 1.8);
+    }
+
+    const droneGain = ctx.createGain();
+    droneGain.gain.setValueAtTime(isInitiallyMuted ? 0.0001 : 0.045, ctx.currentTime);
+
+    const droneFilter = ctx.createBiquadFilter();
+    droneFilter.type = 'lowpass';
+    droneFilter.frequency.setValueAtTime(140, ctx.currentTime);
+    droneFilter.Q.setValueAtTime(2.5, ctx.currentTime);
+
+    const droneOsc1 = ctx.createOscillator();
+    droneOsc1.type = 'sine';
+    droneOsc1.frequency.setValueAtTime(54, ctx.currentTime);
+
+    const droneOsc2 = ctx.createOscillator();
+    droneOsc2.type = 'sine';
+    droneOsc2.frequency.setValueAtTime(55.2, ctx.currentTime);
+
+    droneOsc1.connect(droneFilter);
+    droneOsc2.connect(droneFilter);
+    droneFilter.connect(droneGain);
+    droneGain.connect(panner);
+
+    const breathGain = ctx.createGain();
+    breathGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+
+    const breathFilter = ctx.createBiquadFilter();
+    breathFilter.type = 'bandpass';
+    breathFilter.frequency.setValueAtTime(320, ctx.currentTime);
+    breathFilter.Q.setValueAtTime(1.4, ctx.currentTime);
+
+    const noiseBuffer = buildPinkNoiseBuffer(ctx, 3.5);
+    const noiseSource = ctx.createBufferSource();
+    noiseSource.buffer = noiseBuffer;
+    noiseSource.loop = true;
+
+    noiseSource.connect(breathFilter);
+    breathFilter.connect(breathGain);
+    breathGain.connect(panner);
+
+    const heartbeatGain = ctx.createGain();
+    heartbeatGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    heartbeatGain.connect(panner);
+
+    panner.connect(masterGain);
+    panner.connect(convolver);
+    convolver.connect(reverbGain);
+    reverbGain.connect(masterGain);
+
+    masterGain.connect(compressor);
+    compressor.connect(ctx.destination);
+
+    try {
+      droneOsc1.start();
+      droneOsc2.start();
+      noiseSource.start();
+    } catch {
+      // Autoplay restriction safety
+    }
+
+    let heartbeatTimer: number | null = null;
+    let breathAnimHandle: number | null = null;
+    let isMutedState = isInitiallyMuted;
+    let currentValence = 0;
+    let currentTension = 40;
+    let currentResting = false;
+
+    const runBreathCycle = () => {
+      if (ctx.state === 'closed') return;
+      const now = performance.now() * 0.001;
+      const period = currentResting ? 6.5 : 4.2;
+      const phase = (Math.sin((now * 2 * Math.PI) / period) + 1) * 0.5;
+      const baseAmp = isMutedState ? 0.00001 : currentResting ? 0.018 : 0.038;
+      const currentAmp = baseAmp * Math.pow(phase, 1.8);
+      breathGain.gain.setTargetAtTime(Math.max(0.00001, currentAmp), ctx.currentTime, 0.08);
+
+      const targetFreq = currentResting ? 240 + phase * 120 : 320 + phase * 220;
+      breathFilter.frequency.setTargetAtTime(targetFreq, ctx.currentTime, 0.1);
+
+      breathAnimHandle = requestAnimationFrame(runBreathCycle);
+    };
+    breathAnimHandle = requestAnimationFrame(runBreathCycle);
+
+    const fireHeartbeatThump = () => {
+      if (ctx.state === 'closed' || isMutedState) return;
+      const now = ctx.currentTime;
+      const resting = currentResting;
+      const f1 = resting ? 44 : 52;
+      const f2 = resting ? 38 : 46;
+
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(f1, now);
+      osc1.frequency.exponentialRampToValueAtTime(f1 * 0.55, now + 0.12);
+
+      gain1.gain.setValueAtTime(0.0001, now);
+      gain1.gain.linearRampToValueAtTime(resting ? 0.045 : 0.09, now + 0.02);
+      gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+      osc1.connect(gain1);
+      gain1.connect(heartbeatGain);
+
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(f2, now + 0.18);
+      osc2.frequency.exponentialRampToValueAtTime(f2 * 0.52, now + 0.32);
+
+      gain2.gain.setValueAtTime(0.0001, now + 0.18);
+      gain2.gain.linearRampToValueAtTime(resting ? 0.032 : 0.068, now + 0.20);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+      osc2.connect(gain2);
+      gain2.connect(heartbeatGain);
+
+      try {
+        osc1.start(now);
+        osc1.stop(now + 0.16);
+        osc2.start(now + 0.18);
+        osc2.stop(now + 0.36);
+      } catch {
+        // Safe trigger
+      }
+
+      window.setTimeout(() => {
+        try {
+          osc1.disconnect();
+          gain1.disconnect();
+          osc2.disconnect();
+          gain2.disconnect();
+        } catch {
+          // Clean disconnect
+        }
+      }, 420);
+    };
+
+    const scheduleHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      const bpm = currentResting
+        ? 48
+        : Math.max(54, Math.min(108, 62 + (currentTension - 40) * 0.4 - currentValence * 12));
+      const intervalMs = Math.round((60 / bpm) * 1000);
+      heartbeatTimer = window.setInterval(() => {
+        fireHeartbeatThump();
+      }, intervalMs);
+    };
+    scheduleHeartbeat();
+
+    const triggerSpatialPulse = (px: number, py: number, intensity = 0.06) => {
+      if (ctx.state === 'closed' || isMutedState) return;
+      const now = ctx.currentTime;
+      const panOsc = ctx.createOscillator();
+      const panFilter = ctx.createBiquadFilter();
+      const panGain = ctx.createGain();
+
+      panOsc.type = 'triangle';
+      const baseFreq = 160 + (py + 1) * 80 + currentValence * 40;
+      panOsc.frequency.setValueAtTime(baseFreq, now);
+      panOsc.frequency.exponentialRampToValueAtTime(baseFreq * 0.6, now + 0.28);
+
+      panFilter.type = 'lowpass';
+      panFilter.frequency.setValueAtTime(700, now);
+
+      panGain.gain.setValueAtTime(0.0001, now);
+      panGain.gain.linearRampToValueAtTime(Math.min(0.12, intensity), now + 0.03);
+      panGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+
+      panOsc.connect(panFilter);
+      panFilter.connect(panGain);
+      panGain.connect(panner);
+
+      try {
+        panOsc.start(now);
+        panOsc.stop(now + 0.32);
+      } catch {
+        // Safe trigger
+      }
+
+      window.setTimeout(() => {
+        try {
+          panOsc.disconnect();
+          panFilter.disconnect();
+          panGain.disconnect();
+        } catch {
+          // Cleanup
+        }
+      }, 360);
+    };
+
+    const updateBioState = (valence: number, tension: number, isResting: boolean) => {
+      currentValence = valence;
+      currentTension = tension;
+      currentResting = isResting;
+
+      if (ctx.state === 'closed') return;
+      const now = ctx.currentTime;
+
+      const dFreq1 = isResting ? 48 : 54 + valence * 6;
+      const dFreq2 = isResting ? 49.2 : 55.4 + valence * 6;
+      droneOsc1.frequency.setTargetAtTime(dFreq1, now, 0.4);
+      droneOsc2.frequency.setTargetAtTime(dFreq2, now, 0.4);
+
+      const dGain = isMutedState ? 0.0001 : isResting ? 0.022 : 0.048;
+      droneGain.gain.setTargetAtTime(dGain, now, 0.3);
+
+      scheduleHeartbeat();
+    };
+
+    const setMuted = (muted: boolean) => {
+      isMutedState = muted;
+      if (ctx.state === 'closed') return;
+      const now = ctx.currentTime;
+      masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.28, now, 0.15);
+      droneGain.gain.setTargetAtTime(muted ? 0.0001 : currentResting ? 0.022 : 0.048, now, 0.15);
+    };
+
+    const dispose = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (breathAnimHandle !== null) {
+        cancelAnimationFrame(breathAnimHandle);
+        breathAnimHandle = null;
+      }
+      try {
+        droneOsc1.stop();
+        droneOsc2.stop();
+        noiseSource.stop();
+      } catch {
+        // Safe stop
+      }
+      try {
+        droneOsc1.disconnect();
+        droneOsc2.disconnect();
+        droneFilter.disconnect();
+        droneGain.disconnect();
+        noiseSource.disconnect();
+        breathFilter.disconnect();
+        breathGain.disconnect();
+        heartbeatGain.disconnect();
+        convolver.disconnect();
+        reverbGain.disconnect();
+        panner.disconnect();
+        masterGain.disconnect();
+        compressor.disconnect();
+      } catch {
+        // Cleanup
+      }
+      if (ctx.state !== 'closed') {
+        ctx.close().catch(() => {});
+      }
+    };
+
+    return {
+      ctx,
+      masterGain,
+      compressor,
+      panner,
+      convolver,
+      reverbGain,
+      heartbeatGain,
+      breathGain,
+      droneGain,
+      noiseSource,
+      droneOsc1,
+      droneOsc2,
+      heartbeatInterval: heartbeatTimer,
+      breathAnimId: breathAnimHandle,
+      active: true,
+      dispose,
+      setMuted,
+      updateBioState,
+      triggerSpatialPulse,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function HomunculusView({
   creature,
   profile,
@@ -200,6 +587,87 @@ export function HomunculusView({
   const [ecosystemPanelOpen, setEcosystemPanelOpen] = useState(false);
   const [mindSnap, setMindSnap] = useState<AutonomousMindSnapshot | null>(null);
 
+  const valence = creature.dna.morphology.emotionalValence ?? 0;
+  const eldritchPct = Math.round((creature.dna.morphology.eldritchDepth ?? 0.35) * 100);
+  const circadian = evaluateCircadianCycle(creature, circadianNowMs);
+  const levelProgress = creature.levelProgress ?? createInitialLevelProgress();
+  const skillRanks = creature.skillRanks ?? createInitialSkillRanks(creature.skills);
+  const metabolic = creature.metabolicCycle ?? createInitialMetabolicCycle(circadianNowMs);
+  const evalMetabolic = evaluateMetabolicCycle(
+    metabolic,
+    circadianNowMs,
+    skillRanks.homeostasis_tricentenaria ?? 0
+  );
+  const nextCycleMins = Math.max(0, Math.ceil(evalMetabolic.remainingMs / 60000));
+  const pendingTaskCount = supervisorTasks.filter((t) => t.status === 'pending').length;
+
+  const spatialAudioRef = useRef<SpatialSoundSystem | null>(null);
+  const userGestureAllowedRef = useRef<boolean>(false);
+
+  const ensureAudioUnlocked = useCallback(() => {
+    userGestureAllowedRef.current = true;
+    if (!spatialAudioRef.current) {
+      spatialAudioRef.current = initSpatialSoundSystem(metabolic.isMuted);
+    }
+    if (spatialAudioRef.current && spatialAudioRef.current.ctx.state === 'suspended') {
+      spatialAudioRef.current.ctx.resume().catch(() => {});
+    }
+  }, [metabolic.isMuted]);
+
+  useEffect(() => {
+    const handleFirstInteraction = () => {
+      ensureAudioUnlocked();
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('keydown', handleFirstInteraction, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+  }, [ensureAudioUnlocked]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (spatialAudioRef.current && spatialAudioRef.current.ctx.state === 'running') {
+          spatialAudioRef.current.ctx.suspend().catch(() => {});
+        }
+      } else {
+        if (
+          userGestureAllowedRef.current &&
+          spatialAudioRef.current &&
+          spatialAudioRef.current.ctx.state === 'suspended'
+        ) {
+          spatialAudioRef.current.ctx.resume().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (spatialAudioRef.current) {
+      spatialAudioRef.current.setMuted(metabolic.isMuted);
+      spatialAudioRef.current.updateBioState(
+        valence,
+        ecosystem?.globalTension ?? 40,
+        circadian.isResting
+      );
+    }
+  }, [metabolic.isMuted, valence, ecosystem?.globalTension, circadian.isResting]);
+
+  useEffect(() => {
+    return () => {
+      if (spatialAudioRef.current) {
+        spatialAudioRef.current.dispose();
+        spatialAudioRef.current = null;
+      }
+    };
+  }, []);
+
   const handleMindSnapshot = useCallback((next: AutonomousMindSnapshot) => {
     setMindSnap((prev) => {
       if (
@@ -243,11 +711,9 @@ export function HomunculusView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Quick inline cosmic rename in top HUD
   const [renamingHud, setRenamingHud] = useState(false);
   const [hudNameDraft, setHudNameDraft] = useState(creature.name || '');
 
-  // Voluntary Camera Facial Observation state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -255,14 +721,12 @@ export function HomunculusView({
   const [faceResult, setFaceResult] = useState<FacialObservationResult | null>(null);
   const [sensorError, setSensorError] = useState<string | null>(null);
 
-  // Voluntary Voice Observation state
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const [recording, setRecording] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceResult, setVoiceResult] = useState<VoiceAnalysisResult | null>(null);
 
-  // Live 3D Creature Adaptive Free-Will Voice & Thought Bubble
   const [creatureSpeaking, setCreatureSpeaking] = useState(false);
   const [freeSpeechLoading, setFreeSpeechLoading] = useState(false);
   const [freeSpeechBubble, setFreeSpeechBubble] = useState<{
@@ -275,7 +739,6 @@ export function HomunculusView({
   const freeSpeechBusyRef = useRef(false);
   const bubbleTimerRef = useRef<number | null>(null);
 
-  // Discreet Consent-Gated Ambient Vision & Hearing Mode (zero camera clutter on viewport)
   const [ambientPresenceActive, setAmbientPresenceActive] = useState(false);
   const [ambientCapabilities, setAmbientCapabilities] = useState<{ vision: boolean; audio: boolean }>({
     vision: false,
@@ -293,20 +756,6 @@ export function HomunculusView({
   const ambientObservationRef = useRef<AmbientObservationContext | undefined>(ambientObservation);
   ambientObservationRef.current = ambientObservation;
 
-  const valence = creature.dna.morphology.emotionalValence ?? 0;
-  const eldritchPct = Math.round((creature.dna.morphology.eldritchDepth ?? 0.35) * 100);
-  const circadian = evaluateCircadianCycle(creature, circadianNowMs);
-  const levelProgress = creature.levelProgress ?? createInitialLevelProgress();
-  const skillRanks = creature.skillRanks ?? createInitialSkillRanks(creature.skills);
-  const metabolic = creature.metabolicCycle ?? createInitialMetabolicCycle(circadianNowMs);
-  const evalMetabolic = evaluateMetabolicCycle(
-    metabolic,
-    circadianNowMs,
-    skillRanks.homeostasis_tricentenaria ?? 0
-  );
-  const nextCycleMins = Math.max(0, Math.ceil(evalMetabolic.remainingMs / 60000));
-  const pendingTaskCount = supervisorTasks.filter((t) => t.status === 'pending').length;
-
   const stopAmbientPresence = useCallback(() => {
     ambientCancellingRef.current = true;
     if (ambientVadIntervalRef.current !== null) {
@@ -321,7 +770,7 @@ export function HomunculusView({
       try {
         ambientRecorderRef.current.stop();
       } catch {
-        // Ignore recorder stop errors
+        // Safe stop
       }
       ambientRecorderRef.current = null;
     }
@@ -336,6 +785,14 @@ export function HomunculusView({
     setAmbientPresenceActive(false);
     setAmbientCapabilities({ vision: false, audio: false });
     setAmbientGaze(null);
+  }, []);
+
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
   }, []);
 
   useEffect(() => {
@@ -353,7 +810,7 @@ export function HomunculusView({
         voiceAudioRef.current = null;
       }
     };
-  }, [stopAmbientPresence]);
+  }, [stopAmbientPresence, stopCameraStream]);
 
   const showBubble = useCallback(
     (payload: { speech: string; internalImpulse: string; moodTone: string }) => {
@@ -366,6 +823,15 @@ export function HomunculusView({
     },
     []
   );
+
+  const showTapHint = useCallback((msg: string) => {
+    setTapHint(msg);
+    if (tapTimerRef.current !== null) clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = window.setTimeout(() => {
+      setTapHint(null);
+      tapTimerRef.current = null;
+    }, 2800);
+  }, []);
 
   const triggerFreeWillSpeech = useCallback(
     async (
@@ -462,6 +928,7 @@ export function HomunculusView({
                 tension: ecosystem?.globalTension ?? 40,
                 volume: 0.055,
               });
+              spatialAudioRef.current?.triggerSpatialPulse(0, 0, 0.09);
             }
           }
         }
@@ -470,7 +937,7 @@ export function HomunculusView({
           void onAutonomousWorldStep(res.worldWishHint).catch(() => {});
         }
       } catch {
-        // Non-blocking fallback
+        // Fallback
       } finally {
         freeSpeechBusyRef.current = false;
         setFreeSpeechLoading(false);
@@ -485,10 +952,12 @@ export function HomunculusView({
       experiences,
       messages,
       metabolic.autoMuteEnabled,
+      metabolic.isMuted,
       onAutonomousWorldStep,
       onToggleMute,
       recycledItems,
       showBubble,
+      showTapHint,
       snapshots,
       userName,
       valence,
@@ -506,7 +975,6 @@ export function HomunculusView({
     return () => clearInterval(timer);
   }, [autonomousFreeWill, circadian.isResting, creatureSpeaking, inLimbo, metabolic.isMuted, triggerFreeWillSpeech]);
 
-  // Occasional distinct procedural living creature sounds (different every time)
   useEffect(() => {
     if (metabolic.isMuted || circadian.isResting || creatureSpeaking || inLimbo) return;
     let cancelled = false;
@@ -521,6 +989,11 @@ export function HomunculusView({
             tension: ecosystem?.globalTension ?? 40,
             volume: 0.042,
           });
+          spatialAudioRef.current?.triggerSpatialPulse(
+            (Math.random() - 0.5) * 1.6,
+            (Math.random() - 0.5) * 0.8,
+            0.06
+          );
         }
         scheduleNext();
       }, delayMs);
@@ -533,6 +1006,7 @@ export function HomunculusView({
   }, [circadian.isResting, creatureSpeaking, ecosystem?.globalTension, inLimbo, metabolic.isMuted, valence]);
 
   async function handleSpeakIdentity() {
+    ensureAudioUnlocked();
     if (creatureSpeaking && voiceAudioRef.current) {
       voiceAudioRef.current.pause();
       voiceAudioRef.current = null;
@@ -598,7 +1072,6 @@ export function HomunculusView({
             const vid = ambientVideoRef.current;
             if (!vid || ambientCancellingRef.current || vid.videoWidth < 20) return;
             try {
-              // Lightweight 16x12 grayscale diff so static frames do not burn external vision quota
               const thumb = document.createElement('canvas');
               thumb.width = 16;
               thumb.height = 12;
@@ -640,7 +1113,20 @@ export function HomunculusView({
                 consentGranted: true,
               });
               if (ambientCancellingRef.current) return;
-              setAmbientGaze(deriveGazeFromObservation(res.headPostureAndGaze));
+              const gazeCoords = deriveGazeFromObservation(res.headPostureAndGaze);
+              setAmbientGaze(gazeCoords);
+              if (spatialAudioRef.current && spatialAudioRef.current.panner.positionX) {
+                spatialAudioRef.current.panner.positionX.setTargetAtTime(
+                  gazeCoords.x * 2.2,
+                  spatialAudioRef.current.ctx.currentTime,
+                  0.3
+                );
+                spatialAudioRef.current.panner.positionY.setTargetAtTime(
+                  gazeCoords.y * 1.5,
+                  spatialAudioRef.current.ctx.currentTime,
+                  0.3
+                );
+              }
               const nextObs: AmbientObservationContext = {
                 ...(ambientObservationRef.current || {}),
                 faceSummary: res.observableExpression,
@@ -659,9 +1145,10 @@ export function HomunculusView({
                   tension: ecosystem?.globalTension ?? 40,
                   volume: 0.026,
                 });
+                spatialAudioRef.current?.triggerSpatialPulse(gazeCoords.x, gazeCoords.y, 0.04);
               }
             } catch {
-              // Non-blocking ambient vision poll
+              // Non-blocking ambient poll
             }
           };
 
@@ -741,7 +1228,7 @@ export function HomunculusView({
                           void triggerFreeWillSpeech('ambient_voice', nextObs, !metabolic.isMuted);
                         }
                       } catch {
-                        // Ignore silent/transient audio error
+                        // Silent fallback
                       } finally {
                         voiceBusy = false;
                       }
@@ -766,7 +1253,7 @@ export function HomunculusView({
               }
             }, 140);
           } catch {
-            // AudioContext blocked; vision-only still works
+            // Audio context restricted
           }
         }
 
@@ -789,13 +1276,13 @@ export function HomunculusView({
       onUpdateConsent,
       profile.consentCamera,
       profile.consentMic,
+      showTapHint,
       stopAmbientPresence,
       triggerFreeWillSpeech,
       valence,
     ]
   );
 
-  // If the user already granted camera or mic permissions previously, silently resume background presence
   useEffect(() => {
     if (!profile.consentCamera && !profile.consentMic) return;
     if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
@@ -811,7 +1298,7 @@ export function HomunculusView({
           await startAmbientPresenceStream(true);
         }
       } catch {
-        // Browser permissions query not supported
+        // Query unsupported
       }
     })();
     return () => {
@@ -820,6 +1307,7 @@ export function HomunculusView({
   }, [profile.consentCamera, profile.consentMic, startAmbientPresenceStream]);
 
   async function handleToggleAmbientPresence() {
+    ensureAudioUnlocked();
     setSensorError(null);
     if (ambientPresenceActive) {
       stopAmbientPresence();
@@ -827,14 +1315,6 @@ export function HomunculusView({
       return;
     }
     await startAmbientPresenceStream(false);
-  }
-
-  function stopCameraStream() {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setCameraOpen(false);
   }
 
   async function handleStartCamera() {
@@ -939,15 +1419,6 @@ export function HomunculusView({
     }
   }
 
-  const showTapHint = (msg: string) => {
-    setTapHint(msg);
-    if (tapTimerRef.current !== null) clearTimeout(tapTimerRef.current);
-    tapTimerRef.current = window.setTimeout(() => {
-      setTapHint(null);
-      tapTimerRef.current = null;
-    }, 2800);
-  };
-
   const handleGlbFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -962,11 +1433,12 @@ export function HomunculusView({
   };
 
   const handleCreatureTap = () => {
+    ensureAudioUnlocked();
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
         navigator.vibrate(25);
       } catch {
-        // Ignorar si el navegador bloquea vibración sin gesto
+        // Safe vibration
       }
     }
     if (!metabolic.isMuted && !circadian.isResting && !creatureSpeaking) {
@@ -975,6 +1447,7 @@ export function HomunculusView({
         tension: ecosystem?.globalTension ?? 40,
         volume: 0.052,
       });
+      spatialAudioRef.current?.triggerSpatialPulse(0, 0, 0.1);
     }
     setActiveSheet('none');
     if (!inLimbo) {
@@ -1000,11 +1473,10 @@ export function HomunculusView({
 
   return (
     <div
-      className={`relative w-full h-full flex flex-col overflow-hidden bg-[#07080C] ${
+      className={`relative w-full h-full flex flex-col overflow-hidden bg-[#07080C] select-none ${
         isFullscreen ? 'fixed inset-0 z-50' : ''
       }`}
     >
-      {/* Clean Top-Left Name + Action Controls (Zero Extra Stats/Level Clutter) */}
       <div className="pointer-events-none absolute top-3.5 left-4 right-4 z-10 flex items-start justify-between gap-4">
         <div className="pointer-events-auto max-w-lg">
           {renamingHud ? (
@@ -1156,7 +1628,6 @@ export function HomunculusView({
         </div>
       </div>
 
-      {/* Central Maximized 3D Viewport (Tap creature to enter LIMBO) */}
       <div className="flex-1 w-full min-h-0">
         <HomunculusCanvas
           morphology={creature.dna.morphology}
@@ -1185,10 +1656,8 @@ export function HomunculusView({
         />
       </div>
 
-      {/* Offscreen hidden video stream for Discreet Ambient Vision (activated only with explicit user consent) */}
       <video ref={ambientVideoRef} className="sr-only" muted playsInline aria-hidden="true" />
 
-      {/* Honest Minimal Active Indicator for Discreet Ambient Presence */}
       {ambientPresenceActive && !inLimbo && (
         <div className="pointer-events-auto absolute top-16 right-4 z-10 bg-[#0B0E17]/92 backdrop-blur-md border border-[#7DD3FC]/45 rounded-xl px-3 py-1.5 flex items-center gap-2.5 text-xs text-[#E0F2FE] shadow-lg">
           <Radio className="w-3.5 h-3.5 text-[#6EE7B7]" />
@@ -1209,7 +1678,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Subtle Circadian Rest Banner */}
       {circadian.isResting && !inLimbo && (
         <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-10 bg-[#101428]/95 border border-indigo-400/50 rounded-xl px-4 py-2.5 text-xs text-indigo-50 flex items-center gap-2 whitespace-nowrap shadow-lg">
           <Moon className="w-4 h-4 text-indigo-300" />
@@ -1220,7 +1688,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Free-Will Spontaneous Speech Thought Card */}
       {freeSpeechBubble && !inLimbo && (
         <div className="pointer-events-auto absolute bottom-[126px] left-1/2 -translate-x-1/2 z-10 w-[min(560px,calc(100%-24px))] bg-[#0B0E17]/95 backdrop-blur-md border border-[#F5D061]/65 rounded-2xl px-4 py-3 shadow-2xl flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
@@ -1242,14 +1709,12 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Tap Reaction Whisper */}
       {tapHint && (
         <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-10 bg-[#0B0E17]/95 border border-[#7DD3FC]/45 rounded-xl px-4 py-2 text-xs font-medium text-[#F8FAFC] whitespace-nowrap shadow-lg">
           {tapHint}
         </div>
       )}
 
-      {/* Interactive Prompt to Tap Creature when not in Limbo */}
       {!inLimbo && activeSheet === 'none' && !tapHint && !circadian.isResting && dockExpanded && (
         <div className="pointer-events-none hidden sm:block absolute bottom-[112px] left-1/2 -translate-x-1/2 z-10 px-3 py-0.5 rounded-lg bg-[#090B12]/70 text-xs text-[#E2E8F0] tracking-wide whitespace-nowrap">
           {renderMode === 'arena' || customGlbUrl
@@ -1258,7 +1723,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* LIMBO Virtual Chamber Drawer */}
       {inLimbo && (
         <div className="absolute inset-x-3 top-16 bottom-3 z-20 flex items-end justify-center pointer-events-none">
           <div className="w-full max-w-4xl max-h-full pointer-events-auto flex flex-col">
@@ -1291,7 +1755,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Collapsible Bottom Control Dock */}
       {!inLimbo && (
         <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 w-[min(860px,calc(100%-20px))] flex flex-col items-center">
           <button
@@ -1306,7 +1769,6 @@ export function HomunculusView({
 
           {dockExpanded && (
             <div className="w-full bg-[#0B0E17]/95 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2 shadow-2xl">
-              {/* Camera Angle Controls */}
               <div className="flex items-center gap-1 bg-[#06080E] border border-white/10 p-1 rounded-xl overflow-x-auto">
                 {(
                   [
@@ -1332,7 +1794,6 @@ export function HomunculusView({
                 ))}
               </div>
 
-              {/* Limbo, Form, GLB, Voice, DNA & Observation Triggers */}
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={glbInputRef}
@@ -1479,7 +1940,10 @@ export function HomunculusView({
 
                 <button
                   type="button"
-                  onClick={() => void onToggleMute({ isMuted: !metabolic.isMuted })}
+                  onClick={() => {
+                    ensureAudioUnlocked();
+                    void onToggleMute({ isMuted: !metabolic.isMuted });
+                  }}
                   className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
                     metabolic.isMuted
                       ? 'bg-rose-950/55 border-rose-400/60 text-rose-100'
@@ -1522,7 +1986,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Expandable DNA Inspection Sheet */}
       {activeSheet === 'dna' && (
         <div className="absolute inset-x-3 bottom-3 z-20 max-w-3xl mx-auto bg-[#11131B] border border-white/12 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
           <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
@@ -1629,7 +2092,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Expandable Voluntary Multimodal Sensor Sheet */}
       {activeSheet === 'sensors' && (
         <div className="absolute inset-x-3 bottom-3 z-20 max-w-3xl mx-auto bg-[#11131B] border border-white/12 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
           <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
@@ -1681,7 +2143,6 @@ export function HomunculusView({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-            {/* Facial Observation */}
             <div className="bg-[#0B0D14] border border-white/10 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-[#F6F4EF]">Observación facial</span>
@@ -1742,7 +2203,6 @@ export function HomunculusView({
               )}
             </div>
 
-            {/* Voice Observation */}
             <div className="bg-[#0B0D14] border border-white/10 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-[#F6F4EF]">Análisis de voz</span>
@@ -1815,7 +2275,6 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Conscious Ecosystem, Social Communities & Memory Evasion Panel */}
       {ecosystemPanelOpen && ecosystem && (
         <div className="absolute inset-x-3 top-16 bottom-3 z-30 flex items-center justify-center pointer-events-none">
           <div className="w-full max-w-4xl max-h-full overflow-y-auto pointer-events-auto">
