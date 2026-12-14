@@ -82,6 +82,8 @@ const MODE_OPTIONS: Array<{ id: ConversationMode; label: string; desc: string }>
 ];
 
 const SUGGESTED_QUESTIONS = [
+  'Critícame con sinceridad: ¿qué estoy evitando o en qué me engaño?',
+  'Dame un consejo práctico ahora basado en lo que sabes de mí',
   '¿Qué has aprendido de mí?',
   '¿Qué experiencia parece haber cambiado mi perspectiva?',
   '¿Qué contradicciones encuentras en mis relatos?',
@@ -528,9 +530,6 @@ export function ConversationView({
               if (mountedRef.current) setSpeakingId(null);
               activeSourceNodeRef.current = null;
               onSpeakingStateChangeRef.current?.(false);
-              if (autoMuteEnabled && onToggleMute) {
-                void onToggleMute({ isMuted: true });
-              }
             };
 
             bufferSource.start();
@@ -546,9 +545,6 @@ export function ConversationView({
           if (mountedRef.current) setSpeakingId(null);
           activeAudioRef.current = null;
           onSpeakingStateChangeRef.current?.(false);
-          if (autoMuteEnabled && onToggleMute) {
-            void onToggleMute({ isMuted: true });
-          }
         };
         audio.onerror = () => {
           if (mountedRef.current) setSpeakingId(null);
@@ -568,7 +564,7 @@ export function ConversationView({
         }
       }
     },
-    [autoMuteEnabled, emotionalValence, initSpatialAudioEngine, isMuted, onToggleMute, stopAudioPlayback]
+    [emotionalValence, initSpatialAudioEngine, isMuted, stopAudioPlayback]
   );
 
   const handleGenerateProactiveQuestion = useCallback(async () => {
@@ -860,7 +856,7 @@ export function ConversationView({
             <button
               type="button"
               onClick={handleGenerateProactiveQuestion}
-              disabled={proactiveLoading || sending || isResting}
+              disabled={proactiveLoading || sending}
               className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#F7E7B4] text-xs font-medium flex items-center gap-2 hover:bg-[#D4AF37]/20 transition-all active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
@@ -915,9 +911,9 @@ export function ConversationView({
                     ? 'bg-[#D4AF37]/12 border-[#D4AF37]/40 text-[#F7E7B4]'
                     : 'bg-[#11131B] border-white/12 text-zinc-400'
                 }`}
-                title="Silenciar automáticamente tras cada turno de voz o ciclo de 30 min"
+                title="Silenciar automáticamente solo tras ciclo metabólico de 30 min (no corta la charla)"
               >
-                Auto-mute: {autoMuteEnabled ? 'ON' : 'OFF'}
+                Auto-mute 30m: {autoMuteEnabled ? 'ON' : 'OFF'}
               </button>
             )}
 

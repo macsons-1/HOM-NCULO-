@@ -1324,19 +1324,22 @@ export default function App() {
   return (
     <div className="min-h-[100dvh] w-full max-w-[100vw] overflow-x-hidden bg-[#07080C] text-[#F1F0EE] flex flex-col">
       {/* Clean 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[#07090F]/95 border-b border-white/15 flex items-center justify-between gap-3 sm:gap-6">
+      <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[#07090F]/96 border-b border-white/15 flex items-center justify-between gap-2 sm:gap-6">
         <button
           type="button"
           onClick={() => {
             setInLimbo(false);
             setActiveTab('homunculus');
           }}
-          className="font-serif text-lg sm:text-xl font-semibold tracking-wider text-[#FFFFFF] whitespace-nowrap shrink-0"
+          className="font-serif text-lg sm:text-xl font-semibold tracking-wider text-[#FFFFFF] whitespace-nowrap shrink-0 min-h-[40px] flex items-center"
         >
           HOMÚNCULO
         </button>
 
-        <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-xs font-semibold tracking-wider text-[#CBD5E1]">
+        <nav
+          aria-label="Navegación principal escritorio"
+          className="hidden md:flex items-center gap-4 lg:gap-6 text-xs font-semibold tracking-wider text-[#CBD5E1]"
+        >
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -1345,7 +1348,7 @@ export default function App() {
                 if (item.id !== 'homunculus') setInLimbo(false);
                 setActiveTab(item.id);
               }}
-              className={`py-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              className={`min-h-[40px] px-1 transition-colors whitespace-nowrap shrink-0 border-b-2 flex items-center ${
                 activeTab === item.id
                   ? 'text-[#F5D061] border-[#F5D061]'
                   : 'border-transparent hover:text-white'
@@ -1362,7 +1365,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setPrivacyOpen(true)}
-            className="min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#131724] border border-white/20 text-xs font-semibold text-[#F1F5F9] hover:border-white/35 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#131724] border border-white/20 text-xs font-semibold text-[#F1F5F9] hover:border-white/35 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Shield className="w-3.5 h-3.5 text-[#F5D061]" />
             <span>Privacidad{unreadNotifs > 0 ? ` (${unreadNotifs})` : ''}</span>
@@ -1371,7 +1374,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-white/20 text-[#CBD5E1] hover:text-white"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-white/20 text-[#CBD5E1] hover:text-white"
             aria-label="Cerrar sesión"
             title={`Cerrar sesión (@${profile.username})`}
           >
@@ -1455,6 +1458,8 @@ export default function App() {
                 setTriggerProactiveOnOpen(true);
                 setActiveTab('converse');
               }}
+              onOpenPrivacy={() => setPrivacyOpen(true)}
+              unreadNotifs={unreadNotifs}
             />
           </div>
         )}
@@ -1495,6 +1500,10 @@ export default function App() {
         {activeTab === 'evolution' && (
           <EvolutionView
             creature={liveCreature}
+            activeBioForm={activeBioForm}
+            formInstability={formInstability}
+            worldNodes={worldNodes}
+            offspring={offspring}
             snapshots={snapshots}
             recycledItems={recycledItems}
             circadianNowMs={circadianNowMs}
@@ -1535,7 +1544,7 @@ export default function App() {
       {/* Mobile-First Fixed Bottom Navigation */}
       <nav
         aria-label="Navegación principal móvil"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#090C14]/95 border-t border-white/20 grid grid-cols-5 h-16 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#080B14]/96 border-t border-white/18 grid grid-cols-5 min-h-[64px] pb-safe"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -1548,12 +1557,19 @@ export default function App() {
                 if (item.id !== 'homunculus') setInLimbo(false);
                 setActiveTab(item.id);
               }}
-              className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-                active ? 'text-[#F5D061]' : 'text-[#CBD5E1] hover:text-white'
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center min-h-[48px] px-1 pt-1.5 transition-colors ${
+                active ? 'text-[#F5D061] bg-[#121728]/55' : 'text-[#CBD5E1] hover:text-white'
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-semibold tracking-tight mt-1 whitespace-nowrap">
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 left-2.5 right-2.5 h-[2px] rounded-full bg-[#F5D061]"
+                />
+              )}
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] font-semibold tracking-tight mt-1 whitespace-nowrap truncate max-w-full">
                 {item.mobileLabel}
               </span>
             </button>

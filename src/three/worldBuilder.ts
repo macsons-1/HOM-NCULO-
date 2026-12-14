@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import type { ArtisticStyleMode } from '../graphics/GraphicsProfileManager';
+import type { WorldSeedBlueprint } from '../graphics/director/DirectorState';
+import {
+  createSeededPrng,
+  getProceduralTerrainHeight,
+} from '../graphics/director/WorldGenerationDirector';
 import type {
   DefenseSystemEntry,
   DefenseSystemKind,
@@ -361,6 +366,8 @@ export function buildWorldEnvironmentRig(
       detailLevel?: 'low' | 'medium' | 'high' | 'ultra';
       volumetricsEnabled?: boolean;
       artisticStyle?: ArtisticStyleMode;
+      directorBlueprint?: WorldSeedBlueprint;
+      lodDistanceBias?: number;
     };
   }
 ): WorldEnvironmentRig {
@@ -525,9 +532,246 @@ export function buildWorldEnvironmentRig(
   }
   basaltInstanced.instanceMatrix.needsUpdate = true;
   if (basaltInstanced.instanceColor) basaltInstanced.instanceColor.needsUpdate = true;
+  basaltInstanced.computeBoundingSphere();
   crystalInstanced.instanceMatrix.needsUpdate = true;
   if (crystalInstanced.instanceColor) crystalInstanced.instanceColor.needsUpdate = true;
+  crystalInstanced.computeBoundingSphere();
   limboGroup.add(basaltInstanced, crystalInstanced);
+
+  // Autonomous Game Director Procedural 3D World Layer (Navigable Terrain, Instanced Biome Flora/Rocks, LOD Ruins & Interactive Nodes)
+  const directorBp = gfx?.directorBlueprint;
+  const lodBias = Math.max(0.5, Math.min(1.5, gfx?.lodDistanceBias ?? 1.0));
+  const interactiveOrbMeshes: Array<{ mesh: THREE.Mesh; baseY: number; phase: number }> = [];
+  const lodNodes: THREE.LOD[] = [];
+
+  if (directorBp) {
+    const dRand = createSeededPrng(directorBp.seed + directorBp.revision * 17);
+    const biomePrimary = new THREE.Color(directorBp.primaryTintHex);
+    const biomeSecondary = new THREE.Color(directorBp.secondaryTintHex);
+
+    // 1. Displaced undulating navigable horizon terrain fading seamlessly into scene.fog
+    const terrainSize = Math.max(36, directorBp.terrainRadius * 2);
+    const terrainSegs = detailLevel === 'low' ? 28 : detailLevel === 'medium' ? 42 : 56;
+    const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const tPos = terrainGeo.attributes.position;
+    for (let i = 0; i < tPos.count; i++) {
+      const vx = tPos.getX(i);
+      const vz = tPos.getZ(i);
+      const h = getProceduralTerrainHeight(vx, vz, directorBp);
+      tPos.setY(i, h);
+    }
+    terrainGeo.computeVertexNormals();
+    terrainGeo.computeBoundingSphere();
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      color: biomePrimary.clone().multiplyScalar(0.16).lerp(new THREE.Color('#090d16'), 0.65),
+      roughness: artisticStyle === 'retro_ps1' ? 0.94 : 0.84,
+      metalness: 0.14,
+      flatShading: artisticStyle === 'retro_ps1',
+    });
+    geometries.push(terrainGeo);
+    materials.push(terrainMat);
+    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+    terrainMesh.position.y = -1.64;
+    terrainMesh.receiveShadow = true;
+    root.add(terrainMesh);
+
+    const placeOnTerrainRing = (minR: number, maxR: number) => {
+      const ang = dRand() * Math.PI * 2;
+      const rad = minR + dRand() * (maxR - minR);
+      const x = Math.cos(ang) * rad;
+      const z = Math.sin(ang) * rad;
+      const y = -1.63 + getProceduralTerrainHeight(x, z, directorBp);
+      return { x, y, z, ang };
+    };
+
+    // 2. Instanced Organic Flora (stems + bioluminescent bulbs)
+    const floraCount = Math.max(4, directorBp.floraCount);
+    const fStemGeo = new THREE.CylinderGeometry(0.035, 0.085, 0.72, artisticStyle === 'retro_ps1' ? 5 : 7);
+    fStemGeo.translate(0, 0.36, 0);
+    const fCapGeo = new THREE.DodecahedronGeometry(0.16, artisticStyle === 'retro_ps1' ? 0 : 1);
+    fCapGeo.translate(0, 0.78, 0);
+    const fStemMat = new THREE.MeshStandardMaterial({
+      color: '#132a24',
+      roughness: 0.78,
+      metalness: 0.12,
+      flatShading: artisticStyle === 'retro_ps1',
+    });
+    const fCapMat = new THREE.MeshStandardMaterial({
+      color: biomePrimary,
+      emissive: biomePrimary,
+      emissiveIntensity: artisticStyle === 'retro_ps1' ? 0.45 : 0.95,
+      roughness: 0.28,
+      metalness: 0.18,
+    });
+    geometries.push(fStemGeo, fCapGeo);
+    materials.push(fStemMat, fCapMat);
+
+    const floraStemInst = new THREE.InstancedMesh(fStemGeo, fStemMat, floraCount);
+    const floraCapInst = new THREE.InstancedMesh(fCapGeo, fCapMat, floraCount);
+    for (let i = 0; i < floraCount; i++) {
+      const { x, y, z, ang } = placeOnTerrainRing(3.4, 15.5);
+      const s = 0.72 + dRand() * 0.65;
+      _p.set(x, y, z);
+      _e.set((dRand() - 0.5) * 0.16, ang, (dRand() - 0.5) * 0.16);
+      _q.setFromEuler(_e);
+      _s.set(s, s * (0.85 + dRand() * 0.35), s);
+      _m.compose(_p, _q, _s);
+      floraStemInst.setMatrixAt(i, _m);
+      floraCapInst.setMatrixAt(i, _m);
+
+      _col.copy(biomePrimary).lerp(biomeSecondary, dRand() * 0.48);
+      floraCapInst.setColorAt(i, _col);
+    }
+    floraStemInst.instanceMatrix.needsUpdate = true;
+    floraCapInst.instanceMatrix.needsUpdate = true;
+    if (floraCapInst.instanceColor) floraCapInst.instanceColor.needsUpdate = true;
+    floraStemInst.computeBoundingSphere();
+    floraCapInst.computeBoundingSphere();
+    root.add(floraStemInst, floraCapInst);
+
+    // 3. Instanced Geographic Rock Formations
+    const rockCount = Math.max(4, directorBp.rockCount);
+    const rockGeo = new THREE.DodecahedronGeometry(0.45, 0);
+    rockGeo.translate(0, 0.22, 0);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: '#1b2232',
+      roughness: 0.88,
+      metalness: 0.16,
+      flatShading: true,
+    });
+    geometries.push(rockGeo);
+    materials.push(rockMat);
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    rockInst.receiveShadow = true;
+    for (let i = 0; i < rockCount; i++) {
+      const { x, y, z, ang } = placeOnTerrainRing(4.1, 17.5);
+      const sx = 0.75 + dRand() * 1.15;
+      const sy = 0.55 + dRand() * 0.9;
+      _p.set(x, y, z);
+      _e.set((dRand() - 0.5) * 0.25, ang, (dRand() - 0.5) * 0.25);
+      _q.setFromEuler(_e);
+      _s.set(sx, sy, sx * (0.8 + dRand() * 0.3));
+      _m.compose(_p, _q, _s);
+      rockInst.setMatrixAt(i, _m);
+      _col.set('#1b2232').lerp(biomePrimary, dRand() * 0.18);
+      rockInst.setColorAt(i, _col);
+    }
+    rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    root.add(rockInst);
+
+    // 4. Instanced Crystal Monoliths
+    const crysCount = Math.max(3, directorBp.crystalCount);
+    const crysGeo = new THREE.ConeGeometry(0.18, 1.15, 5);
+    crysGeo.translate(0, 0.55, 0);
+    const crysMat = new THREE.MeshPhysicalMaterial({
+      color: biomeSecondary,
+      emissive: biomeSecondary,
+      emissiveIntensity: artisticStyle === 'retro_ps1' ? 0.35 : 0.78,
+      roughness: 0.16,
+      metalness: 0.32,
+      clearcoat: artisticStyle === 'retro_ps1' ? 0 : 0.9,
+      flatShading: artisticStyle === 'retro_ps1',
+    });
+    geometries.push(crysGeo);
+    materials.push(crysMat);
+    const crysInst = new THREE.InstancedMesh(crysGeo, crysMat, crysCount);
+    for (let i = 0; i < crysCount; i++) {
+      const { x, y, z, ang } = placeOnTerrainRing(4.8, 16.5);
+      const s = 0.7 + dRand() * 0.95;
+      _p.set(x, y, z);
+      _e.set((dRand() - 0.5) * 0.32, ang, (dRand() - 0.5) * 0.32);
+      _q.setFromEuler(_e);
+      _s.set(s * 0.85, s * 1.25, s * 0.85);
+      _m.compose(_p, _q, _s);
+      crysInst.setMatrixAt(i, _m);
+      _col.copy(i % 2 === 0 ? biomePrimary : biomeSecondary);
+      crysInst.setColorAt(i, _col);
+    }
+    crysInst.instanceMatrix.needsUpdate = true;
+    if (crysInst.instanceColor) crysInst.instanceColor.needsUpdate = true;
+    crysInst.computeBoundingSphere();
+    root.add(crysInst);
+
+    // 5. True THREE.LOD Composite Architectural Ruins / Sanctum Monoliths
+    const ruinCount = Math.max(1, Math.min(8, directorBp.ruinCount));
+    const ruinBaseGeo = new THREE.BoxGeometry(0.62, 0.18, 0.62);
+    const ruinPillarGeo = new THREE.CylinderGeometry(0.12, 0.18, 1.45, 6);
+    const ruinCapGeo = new THREE.OctahedronGeometry(0.22, 0);
+    const ruinLowProxyGeo = new THREE.CylinderGeometry(0.18, 0.34, 1.65, 5);
+    const ruinMat = new THREE.MeshStandardMaterial({
+      color: '#1e2536',
+      roughness: 0.72,
+      metalness: 0.28,
+      flatShading: artisticStyle === 'retro_ps1',
+    });
+    const ruinAccentMat = new THREE.MeshStandardMaterial({
+      color: biomeSecondary,
+      emissive: biomeSecondary,
+      emissiveIntensity: 0.9,
+      roughness: 0.22,
+      metalness: 0.45,
+    });
+    geometries.push(ruinBaseGeo, ruinPillarGeo, ruinCapGeo, ruinLowProxyGeo);
+    materials.push(ruinMat, ruinAccentMat);
+
+    for (let i = 0; i < ruinCount; i++) {
+      const { x, y, z, ang } = placeOnTerrainRing(7.2, 16.2);
+      const lod = new THREE.LOD();
+
+      const highGroup = new THREE.Group();
+      const plinth = new THREE.Mesh(ruinBaseGeo, ruinMat);
+      plinth.position.y = 0.09;
+      const shaft = new THREE.Mesh(ruinPillarGeo, ruinMat);
+      shaft.position.y = 0.88;
+      const crown = new THREE.Mesh(ruinCapGeo, ruinAccentMat);
+      crown.position.y = 1.78;
+      highGroup.add(plinth, shaft, crown);
+
+      const lowMesh = new THREE.Mesh(ruinLowProxyGeo, ruinMat);
+      lowMesh.position.y = 0.82;
+
+      lod.addLevel(highGroup, 0);
+      lod.addLevel(lowMesh, 11.5 * lodBias);
+      lod.position.set(x, y, z);
+      lod.rotation.y = ang;
+      root.add(lod);
+      lodNodes.push(lod);
+    }
+
+    // 6. Interactive Seeded Resonance Nodes (reactive energy condensers on terrain)
+    const spotPedestalGeo = new THREE.CylinderGeometry(0.18, 0.28, 0.32, 6);
+    const spotOrbGeo = new THREE.OctahedronGeometry(0.16, 1);
+    const spotMat = new THREE.MeshPhysicalMaterial({
+      color: biomePrimary,
+      emissive: biomePrimary,
+      emissiveIntensity: 1.35,
+      roughness: 0.14,
+      metalness: 0.35,
+      clearcoat: 0.9,
+    });
+    geometries.push(spotPedestalGeo, spotOrbGeo);
+    materials.push(spotMat);
+
+    for (let i = 0; i < directorBp.interactiveSpots.length; i++) {
+      const spot = directorBp.interactiveSpots[i];
+      const ty = -1.62 + getProceduralTerrainHeight(spot.x, spot.z, directorBp);
+      const ped = new THREE.Mesh(spotPedestalGeo, rockMat);
+      ped.position.set(spot.x, ty + 0.16, spot.z);
+      ped.scale.setScalar(spot.scale);
+      root.add(ped);
+
+      const orb = new THREE.Mesh(spotOrbGeo, spotMat);
+      const baseY = ty + 0.56 * spot.scale;
+      orb.position.set(spot.x, baseY, spot.z);
+      orb.scale.setScalar(spot.scale);
+      root.add(orb);
+      interactiveOrbMeshes.push({ mesh: orb, baseY, phase: i * 1.35 });
+    }
+  }
 
   const gyroCount = inLimbo ? Math.max(2, quantumModules.length + 1) : quantumModules.length;
   const gyroMat = new THREE.MeshStandardMaterial({
@@ -1362,6 +1606,13 @@ export function buildWorldEnvironmentRig(
       const gyro = quantumGyros[i];
       gyro.rotation.z += delta * (0.22 + i * 0.08) * (i % 2 === 0 ? 1 : -1);
       gyro.rotation.y += delta * 0.14;
+    }
+
+    for (let i = 0; i < interactiveOrbMeshes.length; i++) {
+      const item = interactiveOrbMeshes[i];
+      item.mesh.position.y =
+        item.baseY + Math.sin(elapsed * 2.1 + item.phase) * (0.07 + auroraUniforms.uVoicePulse.value * 0.08);
+      item.mesh.rotation.y += delta * 1.15;
     }
 
     for (let i = 0; i < offspringRigs.length; i++) {

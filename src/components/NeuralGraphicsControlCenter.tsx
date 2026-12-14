@@ -25,6 +25,7 @@ import {
 
 interface NeuralGraphicsControlCenterProps {
   onClose: () => void;
+  onOpenDirector?: () => void;
 }
 
 const PROFILE_KEYS: GraphicsProfileId[] = [
@@ -66,6 +67,7 @@ const RECONSTRUCTION_OPTIONS: Array<{
 
 export function NeuralGraphicsControlCenter({
   onClose,
+  onOpenDirector,
 }: NeuralGraphicsControlCenterProps) {
   const [snap, setSnap] = useState<NeuralGraphicsSnapshot>(() =>
     neuralGraphicsCore.getSnapshot()
@@ -119,14 +121,25 @@ export function NeuralGraphicsControlCenter({
             Supervisión local adaptativa · Cero servicios gráficos de pago · Métricas reales medidas en dispositivo
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5"
-          aria-label="Cerrar centro gráfico"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenDirector && (
+            <button
+              type="button"
+              onClick={onOpenDirector}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#F5D061]/45 bg-[#121622] text-xs font-semibold text-[#FEF3C7] hover:border-[#F5D061] transition-colors whitespace-nowrap"
+            >
+              Autonomous Director
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5"
+            aria-label="Cerrar centro gráfico"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Warning if manual preset exceeds hardware capability */}

@@ -1,6 +1,12 @@
 import JSZip from 'jszip';
 import * as THREE from 'three';
 import { getCurrentLocalSession } from './localAuthService';
+import {
+  findCachedSketchfabForReopen,
+  findCachedSketchfabZip,
+  rememberLastActiveSketchfabUid,
+  saveSketchfabZipToCache,
+} from './sketchfabCacheService';
 
 export const SKETCHFAB_ORGANIC_KEYWORDS = [
   'opabinia',
@@ -38,6 +44,7 @@ export interface LoadedSketchfabEvolutionModel {
   faceCount: number;
   keyword: string;
   mutationSeed: number;
+  fromCache?: boolean;
   archive: ExtractedGltfArchive;
 }
 
@@ -247,6 +254,31 @@ async function getSessionHeaders(): Promise<HeadersInit | null> {
   };
 }
 
+export async function loadCachedSketchfabOnStartup(
+  speciesHint?: string
+): Promise<LoadedSketchfabEvolutionModel | null> {
+  try {
+    const fallbackKeyword = speciesHint ? pickSketchfabKeyword(speciesHint) : undefined;
+    const cached = await findCachedSketchfabForReopen(speciesHint, fallbackKeyword);
+    if (!cached || cached.zipBytes.byteLength < 64) {
+      return null;
+    }
+    const archive = await extractGltfArchiveFromZip(cached.zipBytes);
+    return {
+      uid: cached.uid,
+      name: cached.name,
+      author: cached.author,
+      faceCount: cached.faceCount,
+      keyword: cached.keyword,
+      mutationSeed: Math.floor(Math.random() * 100000),
+      fromCache: true,
+      archive,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchRandomSketchfabEvolutionModel(options: {
   keywordHint?: string;
   excludeUids?: string[];
@@ -254,6 +286,37 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<LoadedSketchfabEvolutionModel | null> {
+  const keyword = pickSketchfabKeyword(options.keywordHint);
+
+  // 1. Instant IndexedDB cache hit when mutating toward an already-discovered species/keyword
+  try {
+    const cached = await findCachedSketchfabZip({
+      keyword,
+      speciesHint: options.keywordHint,
+      excludeUids: options.excludeUids,
+    });
+    if (cached && cached.zipBytes.byteLength >= 64) {
+      if (options.signal?.aborted) return null;
+      const archive = await extractGltfArchiveFromZip(cached.zipBytes);
+      if (options.signal?.aborted) {
+        archive.cleanup();
+        return null;
+      }
+      return {
+        uid: cached.uid,
+        name: cached.name,
+        author: cached.author,
+        faceCount: cached.faceCount,
+        keyword: cached.keyword,
+        mutationSeed: Math.floor(Math.random() * 100000),
+        fromCache: true,
+        archive,
+      };
+    }
+  } catch {
+    // Proceed to network fetch if cache read fails
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return null;
   }
@@ -268,7 +331,6 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
   options.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
-    const keyword = pickSketchfabKeyword(options.keywordHint);
     const maxFaces = options.maxFaces ?? 36000;
     const searchParams = new URLSearchParams({
       q: keyword,
@@ -300,6 +362,30 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
     const picked = pool[Math.floor(Math.random() * pool.length)];
     if (!picked) return null;
 
+    // Double-check cache by exact UID in case the picked model was previously stored under another keyword
+    try {
+      const uidCached = await findCachedSketchfabZip({ uid: picked.uid });
+      if (uidCached && uidCached.zipBytes.byteLength >= 64) {
+        const archive = await extractGltfArchiveFromZip(uidCached.zipBytes);
+        if (controller.signal.aborted) {
+          archive.cleanup();
+          return null;
+        }
+        return {
+          uid: uidCached.uid,
+          name: uidCached.name,
+          author: uidCached.author,
+          faceCount: uidCached.faceCount,
+          keyword: searchPayload.keyword || keyword,
+          mutationSeed: Math.floor(Math.random() * 100000),
+          fromCache: true,
+          archive,
+        };
+      }
+    } catch {
+      // Continue with download
+    }
+
     const downloadRes = await fetch(`/api/sketchfab/model/${encodeURIComponent(picked.uid)}/download`, {
       method: 'GET',
       headers,
@@ -314,6 +400,19 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
       return null;
     }
 
+    const resolvedKeyword = searchPayload.keyword || keyword;
+    // Save raw ZIP into IndexedDB for instant offline/reopen/mutation reuse
+    void saveSketchfabZipToCache({
+      uid: picked.uid,
+      name: picked.name,
+      author: picked.author,
+      faceCount: picked.faceCount,
+      keyword: resolvedKeyword,
+      speciesHint: options.keywordHint,
+      zipBytes: zipBuffer,
+    });
+    rememberLastActiveSketchfabUid(picked.uid);
+
     const archive = await extractGltfArchiveFromZip(zipBuffer);
     if (controller.signal.aborted) {
       archive.cleanup();
@@ -325,8 +424,9 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
       name: picked.name,
       author: picked.author,
       faceCount: picked.faceCount,
-      keyword: searchPayload.keyword || keyword,
+      keyword: resolvedKeyword,
       mutationSeed: Math.floor(Math.random() * 100000),
+      fromCache: false,
       archive,
     };
   } catch {

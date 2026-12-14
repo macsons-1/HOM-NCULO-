@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GraphicsLifecycleManager } from '../graphics/GraphicsLifecycleManager';
+import { autonomousGameDirector } from '../graphics/director/AutonomousGameDirector';
 import {
   neuralGraphicsCore,
   SpatialReconstructionShader,
@@ -18,8 +19,12 @@ import type { ArtisticStyleMode, GraphicsQualityConfig } from '../graphics/Graph
 import type { LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
 import {
   applyMutationToStoredMeshes,
+  attachOrganicGpuDeformation,
   collectAndNormalizeLoadedModel,
   computeEffectiveBloomConfig,
+  createOrganicGpuUniforms,
+  extractDonorPartsForChimera,
+  type ChimeraDonorPart,
 } from '../three/sketchfabModelHelper';
 import {
   buildRealistHomunculusRig,
@@ -334,10 +339,35 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   const feedPulseRef = useRef<number>(0);
   const proceduralRigRef = useRef<BuiltCreatureRig | null>(null);
   const storedMeshesRef = useRef<THREE.Mesh[]>([]);
+  const chimeraDonorBankRef = useRef<ChimeraDonorPart[]>([]);
+  const organicGpuUniformsRef = useRef(createOrganicGpuUniforms());
   const spawnFoodOrbRef = useRef<(() => void) | null>(null);
   const mindRef = useRef<AutonomousCreatureMind>(new AutonomousCreatureMind(state.seed));
   const [glbError, setGlbError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [directorWorldSig, setDirectorWorldSig] = useState(() => {
+    const s = autonomousGameDirector.getSnapshot();
+    return `${s.world.seed}:${s.world.revision}:${s.world.biome}:${s.world.weather}:${s.styleDirectives.worldDetailCap}`;
+  });
+
+  useEffect(() => {
+    return autonomousGameDirector.subscribe((snap) => {
+      const nextSig = `${snap.world.seed}:${snap.world.revision}:${snap.world.biome}:${snap.world.weather}:${snap.styleDirectives.worldDetailCap}`;
+      setDirectorWorldSig((prev) => (prev === nextSig ? prev : nextSig));
+    });
+  }, []);
+
+  useEffect(() => {
+    autonomousGameDirector.reportAudioState(Boolean(state.isMuted));
+    autonomousGameDirector.reportCreatureTelemetry({
+      stage: state.level >= 8 ? 'transcendent' : state.level >= 5 ? 'differentiated' : state.level >= 3 ? 'emergent' : 'larval',
+      level: state.level,
+      biomass: state.biomass,
+      isResting,
+      isSpeaking: state.isSpeaking,
+      traits,
+    });
+  }, [isResting, state.biomass, state.isMuted, state.isSpeaking, state.level, traits]);
 
   stateRef.current = state;
   ecosystemRef.current = ecosystem;
@@ -566,6 +596,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     sonarRing.position.y = -1.19;
     scene.add(sonarRing);
 
+    const initialDirSnap = autonomousGameDirector.getSnapshot();
     const initialWorldRig = buildWorldEnvironmentRig(
       worldNodes,
       offspring,
@@ -583,12 +614,17 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           detailLevel: initialCfg.envDetailLevel,
           volumetricsEnabled: initialCfg.volumetricsEnabled,
           artisticStyle: initialCoreSnap.preferences.artisticStyle,
+          directorBlueprint: initialDirSnap.world,
+          lodDistanceBias: initialDirSnap.styleDirectives.lodDistanceBias,
         },
       }
     );
     initialWorldRig.root.position.y = 0.36;
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.density = initialDirSnap.world.fogDensity;
+    }
 
     // 5. Partículas bio-lumiscentes / esporas atmosféricas en 3D con drawRange adaptativo
     const sporeCount = isMobile ? 84 : 180;
@@ -702,6 +738,23 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       setGlbError(null);
 
       if (customModelGroup) {
+        // Harvest distinctive limbs, spines, or protuberances from the outgoing model
+        // before disposing its heavy buffers/textures so they graft onto the new body!
+        if (nextKey && storedMeshesRef.current.length > 0) {
+          const harvested = extractDonorPartsForChimera(
+            customModelGroup,
+            storedMeshesRef.current,
+            activeModelKey || `gen-${Date.now()}`,
+            2
+          );
+          if (harvested.length > 0) {
+            const merged = [...harvested, ...chimeraDonorBankRef.current];
+            const kept = merged.slice(0, 4);
+            const evicted = merged.slice(4);
+            evicted.forEach((d) => d.dispose());
+            chimeraDonorBankRef.current = kept;
+          }
+        }
         creatureLivingAnchor.remove(customModelGroup);
         disposeObjectSubtree(customModelGroup);
         customModelGroup = null;
@@ -731,6 +784,9 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         const { storedMeshes } = collectAndNormalizeLoadedModel(model, 2.15, 0.14);
         storedMeshesRef.current = storedMeshes;
 
+        // Inject GPU organic breathing, underwater undulation & soft flotation vertex shader
+        attachOrganicGpuDeformation(model, organicGpuUniformsRef.current);
+
         const wrapper = new THREE.Group();
         wrapper.add(model);
         customModelGroup = wrapper;
@@ -741,6 +797,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           mutationLevel: mTier,
           accentHex: currentSnap.accentGlowColor,
           seed: sketchfabModel?.mutationSeed ?? currentSnap.seed,
+          donorParts: chimeraDonorBankRef.current,
+          organicUniforms: organicGpuUniformsRef.current,
         });
         lastMutationTier = mTier;
         lastMutationAccent = currentSnap.accentGlowColor;
@@ -898,7 +956,13 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       renderer.setSize(scaledW, scaledH, false);
       renderer.shadowMap.enabled = cfg.shadowsEnabled;
       keyLight.castShadow = cfg.shadowsEnabled;
-      renderer.toneMappingExposure = style === 'stylized_next_gen' ? 1.18 : 1.1;
+      const dirSnap = autonomousGameDirector.getSnapshot();
+      keyLight.intensity = dirSnap.styleDirectives.keyLightIntensity;
+      hemiLight.intensity = dirSnap.styleDirectives.hemiLightIntensity;
+      renderer.toneMappingExposure = dirSnap.styleDirectives.toneMappingExposure;
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.density = dirSnap.world.fogDensity;
+      }
       canvasEl.style.imageRendering = style === 'retro_ps1' ? 'pixelated' : 'auto';
 
       if (keySoftbox) keySoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
@@ -973,9 +1037,11 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         neuralGraphicsCore.setPaused(true);
+        autonomousGameDirector.reportLifecycleSuspended(true);
       },
       onResume: () => {
         neuralGraphicsCore.setPaused(false);
+        autonomousGameDirector.reportLifecycleSuspended(false);
         clock.getDelta();
         scheduleNextFrame();
       },
@@ -983,9 +1049,11 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         neuralGraphicsCore.recordContextLoss();
+        autonomousGameDirector.reportContextLoss(true);
         setContextLost(true);
       },
       onContextRestored: () => {
+        autonomousGameDirector.reportContextLoss(false);
         setContextLost(false);
         clock.getDelta();
         scheduleNextFrame();
@@ -1097,6 +1165,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
       if (elapsed - lastMindEmitAt > 0.75) {
         lastMindEmitAt = elapsed;
+        autonomousGameDirector.reportCreatureTelemetry({
+          stage: current.level >= 8 ? 'transcendent' : current.level >= 5 ? 'differentiated' : current.level >= 3 ? 'emergent' : 'larval',
+          level: current.level,
+          biomass: current.biomass,
+          isResting: isRestingRef.current,
+          isSpeaking: current.isSpeaking,
+          mindSnap,
+        });
         onMindSnapshotRef.current?.(mindSnap);
       }
 
@@ -1180,6 +1256,20 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       volumetricBeam.rotation.y = elapsed * 0.03;
 
       if (customModelGroup) {
+        // Update GPU vertex shader uniforms cleanly in 0 allocations
+        const u = organicGpuUniformsRef.current;
+        u.uOrgTime.value = elapsed * (isRestingRef.current ? 0.55 : 1.0);
+        u.uOrgHeart.value = heartBeat + feedPulseRef.current * 0.25;
+        u.uOrgBreath.value = alveolarBreath;
+        u.uOrgSwimAmp.value =
+          (isRestingRef.current ? 0.016 : 0.044 + mindSnap.stress * 0.036 + speakEnergy * 0.025) *
+          (current.archetype === 'serpentine' ||
+          current.archetype === 'cephalopod' ||
+          current.behaviorMode === 'float'
+            ? 1.35
+            : 1.0);
+        u.uOrgFloatAmp.value = isRestingRef.current ? 0.01 : 0.022 + feedPulseRef.current * 0.012;
+
         const nextTier = current.mutationTier ?? Math.max(0, current.level - 1);
         if (
           nextTier !== lastMutationTier ||
@@ -1189,6 +1279,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
             mutationLevel: nextTier,
             accentHex: current.accentGlowColor,
             seed: current.sketchfabModel?.mutationSeed ?? current.seed,
+            donorParts: chimeraDonorBankRef.current,
+            organicUniforms: organicGpuUniformsRef.current,
           });
           lastMutationTier = nextTier;
           lastMutationAccent = current.accentGlowColor;
@@ -1307,6 +1399,16 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
       const frameElapsedMs = Math.max(delta * 1000, performance.now() - frameStartMs);
       const evalResult = neuralGraphicsCore.recordFrameAndEvaluate(frameElapsedMs, lastW, lastH);
+      autonomousGameDirector.reportFrameTelemetry(
+        {
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          cpuRenderMs: frameElapsedMs,
+        },
+        delta
+      );
       if (evalResult.changed) {
         applyQualityToPipeline(evalResult.effectiveConfig, activeStyle);
       }
@@ -1336,6 +1438,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       if (customModelGroup) {
         disposeObjectSubtree(customModelGroup);
       }
+      chimeraDonorBankRef.current.forEach((d) => d.dispose());
+      chimeraDonorBankRef.current = [];
       storedMeshesRef.current = [];
       disposeWorldEnvironmentRig(worldRigRef.current, scene);
       worldRigRef.current = null;
@@ -1378,6 +1482,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     ecosystem?.dangerousCreatures.map((d) => `${d.id}:${d.isEvaded ? 1 : 0}`).join('|') || '',
     ecosystem?.consciousEntities.map((e) => e.id).join('|') || '',
     ecosystem?.communities.map((c) => `${c.id}:${c.population}`).join('|') || '',
+    directorWorldSig,
   ].join('::');
 
   const initialWorldSigRef = useRef<string | null>(null);
@@ -1394,6 +1499,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
     disposeWorldEnvironmentRig(worldRigRef.current, scene);
     const gfxSnap = neuralGraphicsCore.getSnapshot();
+    const dirSnap = autonomousGameDirector.getSnapshot();
     const nextWorldRig = buildWorldEnvironmentRig(
       worldNodes,
       offspring,
@@ -1411,12 +1517,17 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           detailLevel: gfxSnap.effectiveConfig.envDetailLevel,
           volumetricsEnabled: gfxSnap.effectiveConfig.volumetricsEnabled,
           artisticStyle: gfxSnap.preferences.artisticStyle,
+          directorBlueprint: dirSnap.world,
+          lodDistanceBias: dirSnap.styleDirectives.lodDistanceBias,
         },
       }
     );
     nextWorldRig.root.position.y = 0.36;
     worldRigRef.current = nextWorldRig;
     scene.add(nextWorldRig.root);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.density = dirSnap.world.fogDensity;
+    }
   }, [worldSignature]);
 
   return (

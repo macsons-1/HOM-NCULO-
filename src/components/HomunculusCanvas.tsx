@@ -9,6 +9,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GraphicsLifecycleManager } from '../graphics/GraphicsLifecycleManager';
+import { autonomousGameDirector } from '../graphics/director/AutonomousGameDirector';
 import {
   neuralGraphicsCore,
   SpatialReconstructionShader,
@@ -276,6 +277,30 @@ function ProceduralHomunculusCanvas({
   const offspringRef = useRef<OffspringEntity[]>(offspring);
   const mindRef = useRef<AutonomousCreatureMind>(new AutonomousCreatureMind(level));
   const [contextLost, setContextLost] = useState(false);
+  const [directorWorldSig, setDirectorWorldSig] = useState(() => {
+    const s = autonomousGameDirector.getSnapshot();
+    return `${s.world.seed}:${s.world.revision}:${s.world.biome}:${s.world.weather}:${s.styleDirectives.worldDetailCap}`;
+  });
+
+  useEffect(() => {
+    return autonomousGameDirector.subscribe((snap) => {
+      const nextSig = `${snap.world.seed}:${snap.world.revision}:${snap.world.biome}:${snap.world.weather}:${snap.styleDirectives.worldDetailCap}`;
+      setDirectorWorldSig((prev) => (prev === nextSig ? prev : nextSig));
+    });
+  }, []);
+
+  useEffect(() => {
+    autonomousGameDirector.reportAudioState(Boolean(isMuted));
+    autonomousGameDirector.reportCreatureTelemetry({
+      stage,
+      bioFormName: bioForm?.commonName || null,
+      level,
+      biomass,
+      isResting,
+      isSpeaking,
+      traits,
+    });
+  }, [bioForm?.commonName, biomass, isMuted, isResting, isSpeaking, level, stage, traits]);
 
   useEffect(() => {
     externalGazeRef.current = externalGaze;
@@ -515,6 +540,7 @@ function ProceduralHomunculusCanvas({
       scene.add(initialRig.root);
     }
 
+    const initialDirSnap = autonomousGameDirector.getSnapshot();
     const initialWorldRig = buildWorldEnvironmentRig(
       worldNodes,
       offspring,
@@ -532,11 +558,16 @@ function ProceduralHomunculusCanvas({
           detailLevel: initialCfg.envDetailLevel,
           volumetricsEnabled: initialCfg.volumetricsEnabled,
           artisticStyle: initialSnap.preferences.artisticStyle,
+          directorBlueprint: initialDirSnap.world,
+          lodDistanceBias: initialDirSnap.styleDirectives.lodDistanceBias,
         },
       }
     );
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.density = initialDirSnap.world.fogDensity;
+    }
 
     metamorphosisRef.current = 1.0;
 
@@ -635,7 +666,13 @@ function ProceduralHomunculusCanvas({
       renderer.setSize(scaledW, scaledH, false);
       renderer.shadowMap.enabled = cfg.shadowsEnabled;
       keyLight.castShadow = cfg.shadowsEnabled;
-      renderer.toneMappingExposure = style === 'stylized_next_gen' ? 1.24 : 1.18;
+      const dirSnap = autonomousGameDirector.getSnapshot();
+      keyLight.intensity = dirSnap.styleDirectives.keyLightIntensity;
+      hemiLight.intensity = dirSnap.styleDirectives.hemiLightIntensity;
+      renderer.toneMappingExposure = dirSnap.styleDirectives.toneMappingExposure;
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.density = dirSnap.world.fogDensity;
+      }
       canvasEl.style.imageRendering = style === 'retro_ps1' ? 'pixelated' : 'auto';
 
       if (keySoftbox) keySoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
@@ -700,9 +737,11 @@ function ProceduralHomunculusCanvas({
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         neuralGraphicsCore.setPaused(true);
+        autonomousGameDirector.reportLifecycleSuspended(true);
       },
       onResume: () => {
         neuralGraphicsCore.setPaused(false);
+        autonomousGameDirector.reportLifecycleSuspended(false);
         clock.getDelta();
         scheduleNextFrame();
       },
@@ -710,9 +749,11 @@ function ProceduralHomunculusCanvas({
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         neuralGraphicsCore.recordContextLoss();
+        autonomousGameDirector.reportContextLoss(true);
         setContextLost(true);
       },
       onContextRestored: () => {
+        autonomousGameDirector.reportContextLoss(false);
         setContextLost(false);
         clock.getDelta();
         scheduleNextFrame();
@@ -782,6 +823,15 @@ function ProceduralHomunculusCanvas({
 
       if (elapsed - lastMindEmitAt > 0.75) {
         lastMindEmitAt = elapsed;
+        autonomousGameDirector.reportCreatureTelemetry({
+          stage,
+          bioFormName: bioFormRef.current?.commonName || null,
+          level,
+          biomass,
+          isResting: resting,
+          isSpeaking: isSpeakingRef.current,
+          mindSnap,
+        });
         onMindSnapshotRef.current?.(mindSnap);
       }
 
@@ -960,6 +1010,16 @@ function ProceduralHomunculusCanvas({
 
       const frameElapsedMs = Math.max(delta * 1000, performance.now() - frameStartMs);
       const evalResult = neuralGraphicsCore.recordFrameAndEvaluate(frameElapsedMs, lastW, lastH);
+      autonomousGameDirector.reportFrameTelemetry(
+        {
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          cpuRenderMs: frameElapsedMs,
+        },
+        delta
+      );
       if (evalResult.changed) {
         applyQualityToPipeline(evalResult.effectiveConfig, activeStyle);
       }
@@ -1051,6 +1111,7 @@ function ProceduralHomunculusCanvas({
     ecosystem?.dangerousCreatures.map((d) => `${d.id}:${d.isEvaded ? 1 : 0}`).join('|') || '',
     ecosystem?.consciousEntities.map((e) => e.id).join('|') || '',
     ecosystem?.communities.map((c) => `${c.id}:${c.population}`).join('|') || '',
+    directorWorldSig,
   ].join('::');
 
   const initialWorldSigRef = useRef<string | null>(null);
@@ -1067,7 +1128,8 @@ function ProceduralHomunculusCanvas({
 
     disposeWorldEnvironmentRig(worldRigRef.current, scene);
     const gfxSnap = neuralGraphicsCore.getSnapshot();
-    const latestColor = worldNodes[0]?.primaryHex || morphology.worldTintHex;
+    const dirSnap = autonomousGameDirector.getSnapshot();
+    const latestColor = worldNodes[0]?.primaryHex || morphology.worldTintHex || dirSnap.world.primaryTintHex;
     const nextWorldRig = buildWorldEnvironmentRig(
       worldNodes,
       offspring,
@@ -1085,6 +1147,8 @@ function ProceduralHomunculusCanvas({
           detailLevel: gfxSnap.effectiveConfig.envDetailLevel,
           volumetricsEnabled: gfxSnap.effectiveConfig.volumetricsEnabled,
           artisticStyle: gfxSnap.preferences.artisticStyle,
+          directorBlueprint: dirSnap.world,
+          lodDistanceBias: dirSnap.styleDirectives.lodDistanceBias,
         },
       }
     );
@@ -1100,6 +1164,7 @@ function ProceduralHomunculusCanvas({
     scene.background = _bgColor.clone();
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.copy(_bgColor);
+      scene.fog.density = dirSnap.world.fogDensity;
     }
   }, [worldSignature]);
 

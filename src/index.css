@@ -29,7 +29,12 @@
 }
 
 .pb-safe {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom, 0px));
+}
+
+.hud-scroll-thin::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
 }
 
 /* Custom slim scrollbar for dark obsidian panels */

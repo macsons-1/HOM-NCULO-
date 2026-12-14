@@ -1,6 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Clock, Columns2, History, Sparkles, TrendingUp, Volume2, VolumeX, Zap } from 'lucide-react';
 import { HomunculusCanvas } from './HomunculusCanvas';
+import {
+  loadCachedSketchfabOnStartup,
+  type LoadedSketchfabEvolutionModel,
+} from '../services/sketchfabService';
 import {
   ATTRIBUTE_METADATA,
   EXPECTATION_CATALOG,
@@ -16,14 +20,21 @@ import {
   evaluateMetabolicCycle,
 } from '../engine/evolutionEngine';
 import type {
+  BioFormBlueprint,
   EvolutionSnapshot,
   ExpectationFocus,
   HomunculusCreature,
+  OffspringEntity,
   RecycledWasteEntry,
+  WorldStructureNode,
 } from '../types/homunculus';
 
 interface EvolutionViewProps {
   creature: HomunculusCreature;
+  activeBioForm?: BioFormBlueprint | null;
+  formInstability?: number;
+  worldNodes?: WorldStructureNode[];
+  offspring?: OffspringEntity[];
   snapshots: EvolutionSnapshot[];
   recycledItems?: RecycledWasteEntry[];
   circadianNowMs?: number;
@@ -41,6 +52,10 @@ function formatCycleCountdown(ms: number): string {
 
 export function EvolutionView({
   creature,
+  activeBioForm = null,
+  formInstability = 0,
+  worldNodes = [],
+  offspring = [],
   snapshots,
   recycledItems = [],
   circadianNowMs = Date.now(),
@@ -49,12 +64,42 @@ export function EvolutionView({
   onToggleMute,
 }: EvolutionViewProps) {
   const [viewMode, setViewMode] = useState<'progression' | 'timeline' | 'compare'>('progression');
-  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>(
-    snapshots[snapshots.length - 1]?.id || ''
-  );
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>('current');
+  const [cachedSketchfabModel, setCachedSketchfabModel] =
+    useState<LoadedSketchfabEvolutionModel | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const hint = activeBioForm?.commonName || activeBioForm?.scientificName || creature.stage;
+    void loadCachedSketchfabOnStartup(hint).then((cached) => {
+      if (!cached) return;
+      if (cancelled) {
+        cached.archive.cleanup();
+        return;
+      }
+      setCachedSketchfabModel((prev) => {
+        prev?.archive.cleanup();
+        return cached;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBioForm?.commonName, activeBioForm?.scientificName, creature.stage]);
+
+  useEffect(() => {
+    return () => {
+      setCachedSketchfabModel((prev) => {
+        prev?.archive.cleanup();
+        return null;
+      });
+    };
+  }, []);
 
   // Temporal comparison state
-  const [compareAId, setCompareAId] = useState<string>(snapshots[0]?.id || 'current');
+  const [compareAId, setCompareAId] = useState<string>(
+    snapshots[snapshots.length - 1]?.id || snapshots[0]?.id || 'current'
+  );
   const [compareBId, setCompareBId] = useState<string>('current');
 
   // Expectations editor state
@@ -115,12 +160,13 @@ export function EvolutionView({
   };
 
   const activeSnapshot = useMemo(() => {
-    return snapshots.find((s) => s.id === selectedSnapshotId) || snapshots[snapshots.length - 1] || null;
+    if (selectedSnapshotId === 'current') return null;
+    return snapshots.find((s) => s.id === selectedSnapshotId) || null;
   }, [snapshots, selectedSnapshotId]);
 
   const snapA = useMemo(() => {
     if (compareAId === 'current') return null;
-    return snapshots.find((s) => s.id === compareAId) || snapshots[0] || null;
+    return snapshots.find((s) => s.id === compareAId) || snapshots[snapshots.length - 1] || null;
   }, [compareAId, snapshots]);
 
   const snapB = useMemo(() => {
@@ -162,6 +208,12 @@ export function EvolutionView({
 
   const previewMorphology = activeSnapshot ? activeSnapshot.morphology : creature.dna.morphology;
   const previewStage = activeSnapshot ? activeSnapshot.stage : creature.stage;
+  const previewTraits = activeSnapshot ? activeSnapshot.traits : creature.dna.traits;
+  const previewLevel = activeSnapshot
+    ? Math.max(1, Math.round(activeSnapshot.evolutionLevel / 10))
+    : progress.level;
+  const mutationTier =
+    (creature.dynamicMutations?.length ?? 0) + (creature.defenseSystems?.length ?? 0);
 
   const morphCompareRows = [
     {
@@ -532,15 +584,20 @@ export function EvolutionView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           <div className="lg:col-span-7 bg-[#090B11] border border-white/10 rounded-2xl overflow-hidden flex flex-col min-h-[380px]">
             <div className="px-5 py-3.5 border-b border-white/8 flex items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-mono text-[#D4AF37]">
-                  Versión {activeSnapshot?.versionNumber || 1} · {STAGE_LABELS[previewStage].name}
+              <div className="min-w-0">
+                <p className="text-xs font-mono text-[#D4AF37] truncate">
+                  {creature.name || 'Homúnculo'} ·{' '}
+                  {activeSnapshot
+                    ? `Versión ${activeSnapshot.versionNumber}`
+                    : `Presente · Nv.${progress.level}`}{' '}
+                  · {STAGE_LABELS[previewStage].name}
+                  {activeBioForm ? ` · ${activeBioForm.commonName}` : ''}
                 </p>
-                <p className="text-sm font-medium text-[#F6F4EF]">
-                  {activeSnapshot?.milestoneTitle || 'Estado actual'}
+                <p className="text-sm font-medium text-[#F6F4EF] truncate">
+                  {activeSnapshot?.milestoneTitle || 'Tu criatura actual viva'}
                 </p>
               </div>
-              <span className="font-mono text-xs text-[#38BDF8]">
+              <span className="font-mono text-xs text-[#38BDF8] shrink-0">
                 {(activeSnapshot?.evolutionLevel ?? creature.evolutionLevel).toFixed(0)}%
               </span>
             </div>
@@ -548,15 +605,49 @@ export function EvolutionView({
               <HomunculusCanvas
                 morphology={previewMorphology}
                 stage={previewStage}
+                bioForm={activeBioForm}
+                formInstability={formInstability}
+                worldNodes={worldNodes}
+                offspring={offspring}
+                quantumModules={creature.quantumModules || []}
                 attributes={creature.attributes}
-                level={progress.level}
+                traits={previewTraits}
+                level={previewLevel}
+                biomass={progress.biomass}
+                digestedCount={progress.totalDigestedCount}
+                mutationTier={mutationTier}
+                sketchfabModel={cachedSketchfabModel}
                 compact
               />
             </div>
           </div>
 
           <div className="lg:col-span-5 bg-[#11131B] border border-white/10 rounded-2xl p-5 flex flex-col max-h-[480px] overflow-y-auto space-y-3">
-            <h3 className="text-sm font-medium text-[#F6F4EF]">Hitos evolutivos</h3>
+            <h3 className="text-sm font-medium text-[#F6F4EF]">Línea temporal de {creature.name || 'tu Homúnculo'}</h3>
+            <button
+              type="button"
+              onClick={() => setSelectedSnapshotId('current')}
+              className={`w-full text-left rounded-xl p-3.5 border transition-colors space-y-1.5 ${
+                selectedSnapshotId === 'current'
+                  ? 'bg-[#191D2B] border-[#D4AF37]/60'
+                  : 'bg-[#0B0D14] border-white/8 hover:border-white/20'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-mono text-[#38BDF8] font-semibold">PRESENTE · ACTUAL</span>
+                <span className="text-zinc-300">
+                  {STAGE_LABELS[creature.stage].name} · {creature.evolutionLevel.toFixed(0)}%
+                </span>
+              </div>
+              <p className="text-sm font-medium text-[#F6F4EF]">
+                {creature.name || 'Homúnculo'}
+                {activeBioForm ? ` (${activeBioForm.commonName})` : ''}
+              </p>
+              <p className="text-xs text-zinc-400">
+                Estado vivo actual con tus mutaciones, habilidades y forma anatómica activa.
+              </p>
+            </button>
+
             {snapshots.map((snap) => {
               const isSelected = activeSnapshot?.id === snap.id;
               return (
@@ -614,7 +705,20 @@ export function EvolutionView({
                 </span>
               </div>
               <div className="h-[300px]">
-                <HomunculusCanvas morphology={stateA.morphology} stage={stateA.stage} compact />
+                <HomunculusCanvas
+                  morphology={stateA.morphology}
+                  stage={stateA.stage}
+                  bioForm={activeBioForm}
+                  quantumModules={creature.quantumModules || []}
+                  attributes={creature.attributes}
+                  traits={stateA.traits}
+                  level={Math.max(1, Math.round(stateA.level / 10))}
+                  biomass={progress.biomass}
+                  digestedCount={progress.totalDigestedCount}
+                  mutationTier={mutationTier}
+                  sketchfabModel={cachedSketchfabModel}
+                  compact
+                />
               </div>
             </div>
 
@@ -643,7 +747,23 @@ export function EvolutionView({
                 </span>
               </div>
               <div className="h-[300px]">
-                <HomunculusCanvas morphology={stateB.morphology} stage={stateB.stage} compact />
+                <HomunculusCanvas
+                  morphology={stateB.morphology}
+                  stage={stateB.stage}
+                  bioForm={activeBioForm}
+                  formInstability={formInstability}
+                  worldNodes={worldNodes}
+                  offspring={offspring}
+                  quantumModules={creature.quantumModules || []}
+                  attributes={creature.attributes}
+                  traits={stateB.traits}
+                  level={progress.level}
+                  biomass={progress.biomass}
+                  digestedCount={progress.totalDigestedCount}
+                  mutationTier={mutationTier}
+                  sketchfabModel={cachedSketchfabModel}
+                  compact
+                />
               </div>
             </div>
           </div>

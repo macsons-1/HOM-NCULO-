@@ -1,40 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
-  ChevronDown,
-  ChevronUp,
-  Compass,
-  Cpu,
-  Dna,
   Edit3,
-  Eye,
-  Globe,
   Maximize2,
   Mic,
   Minimize2,
   Moon,
-  Orbit,
   Radio,
   RotateCcw,
-  RotateCw,
-  ShieldAlert,
+  Shield,
   ShieldCheck,
-  Sliders,
   Sparkles,
   Square,
-  Upload,
-  Volume2,
-  VolumeX,
-  Wand2,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import { AdamJensenTrademarkBadge } from './MacSonsFooter';
 import { HomunculusCanvas } from './HomunculusCanvas';
+import { HomunculusActionHud } from './HomunculusActionHud';
 import { LimboChamberPanel } from './LimboChamberPanel';
 import { NeuralGraphicsControlCenter } from './NeuralGraphicsControlCenter';
+import { AutonomousDirectorPanel } from './AutonomousDirectorPanel';
 import { neuralGraphicsCore } from '../graphics/NeuralGraphicsCore';
+import { autonomousGameDirector } from '../graphics/director/AutonomousGameDirector';
 import {
+  STAGE_LABELS,
   TRAIT_METADATA,
   createInitialLevelProgress,
   createInitialMetabolicCycle,
@@ -57,6 +46,7 @@ import {
 } from '../utils/audioAnalyzer';
 import {
   fetchRandomSketchfabEvolutionModel,
+  loadCachedSketchfabOnStartup,
   type LoadedSketchfabEvolutionModel,
 } from '../services/sketchfabService';
 import { EcosystemWorldPanel } from './EcosystemWorldPanel';
@@ -130,6 +120,8 @@ interface HomunculusViewProps {
   onForgeInfiniteAdaptation?: (forged?: any) => Promise<void>;
   onForgeDefenseSystem?: (kind?: DefenseSystemKind, title?: string) => Promise<void>;
   onEngageCombat?: (dangerId: string) => Promise<void>;
+  onOpenPrivacy?: () => void;
+  unreadNotifs?: number;
 }
 
 const EMPTY_QUANTUM_MODULES: string[] = [];
@@ -587,6 +579,8 @@ export function HomunculusView({
   onForgeInfiniteAdaptation,
   onForgeDefenseSystem,
   onEngageCombat,
+  onOpenPrivacy,
+  unreadNotifs = 0,
 }: HomunculusViewProps) {
   const [cameraPreset, setCameraPreset] = useState<'front' | 'orbit' | 'top' | 'close' | 'world'>('front');
   const [renderMode, setRenderMode] = useState<'anatomical' | 'organic' | 'arena'>('anatomical');
@@ -604,7 +598,7 @@ export function HomunculusView({
   const glbInputRef = useRef<HTMLInputElement | null>(null);
   const [dockExpanded, setDockExpanded] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [activeSheet, setActiveSheet] = useState<'none' | 'dna' | 'sensors' | 'graphics'>('none');
+  const [activeSheet, setActiveSheet] = useState<'none' | 'dna' | 'sensors' | 'graphics' | 'director'>('none');
   const [tapHint, setTapHint] = useState<string | null>(null);
   const [ecosystemPanelOpen, setEcosystemPanelOpen] = useState(false);
   const [mindSnap, setMindSnap] = useState<AutonomousMindSnapshot | null>(null);
@@ -730,6 +724,10 @@ export function HomunculusView({
       }
       if (e.key === 'h' || e.key === 'H') {
         setDockExpanded((v) => !v);
+      } else if (e.key === 'Escape') {
+        setActiveSheet('none');
+        setEcosystemPanelOpen(false);
+        setRenamingHud(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -763,6 +761,7 @@ export function HomunculusView({
   const tapTimerRef = useRef<number | null>(null);
   const freeSpeechBusyRef = useRef(false);
   const bubbleTimerRef = useRef<number | null>(null);
+  const initialFreeSpeechRef = useRef(false);
 
   const [ambientPresenceActive, setAmbientPresenceActive] = useState(false);
   const [ambientCapabilities, setAmbientCapabilities] = useState<{ vision: boolean; audio: boolean }>({
@@ -775,42 +774,104 @@ export function HomunculusView({
   const ambientAudioCtxRef = useRef<AudioContext | null>(null);
   const ambientVadIntervalRef = useRef<number | null>(null);
   const ambientVisionTimerRef = useRef<number | null>(null);
+  const ambientInitialVisionTimerRef = useRef<number | null>(null);
   const ambientRecorderRef = useRef<MediaRecorder | null>(null);
   const ambientCancellingRef = useRef(false);
+  const ambientSessionTokenRef = useRef(0);
+  const autoAmbientAttemptedRef = useRef(false);
+  const ambientPausedStorageKey = `homunculus_ambient_paused_${profile.uid || profile.username || 'local'}`;
+  const ambientUserPausedRef = useRef<boolean>(
+    (() => {
+      if (typeof window === 'undefined') return false;
+      try {
+        return window.localStorage.getItem(ambientPausedStorageKey) === '1';
+      } catch {
+        return false;
+      }
+    })()
+  );
+  useEffect(() => {
+    try {
+      ambientUserPausedRef.current = window.localStorage.getItem(ambientPausedStorageKey) === '1';
+    } catch {
+      ambientUserPausedRef.current = false;
+    }
+  }, [ambientPausedStorageKey]);
+
   const prevAmbientFrameRef = useRef<Float32Array | null>(null);
   const ambientObservationRef = useRef<AmbientObservationContext | undefined>(ambientObservation);
   ambientObservationRef.current = ambientObservation;
+  const ambientRuntimeRef = useRef({
+    creatureSpeaking,
+    globalTension: ecosystem?.globalTension ?? 40,
+    isMuted: metabolic.isMuted,
+    valence,
+  });
+  ambientRuntimeRef.current = {
+    creatureSpeaking,
+    globalTension: ecosystem?.globalTension ?? 40,
+    isMuted: metabolic.isMuted,
+    valence,
+  };
 
-  const stopAmbientPresence = useCallback(() => {
-    ambientCancellingRef.current = true;
-    if (ambientVadIntervalRef.current !== null) {
-      clearInterval(ambientVadIntervalRef.current);
-      ambientVadIntervalRef.current = null;
-    }
-    if (ambientVisionTimerRef.current !== null) {
-      clearInterval(ambientVisionTimerRef.current);
-      ambientVisionTimerRef.current = null;
-    }
-    if (ambientRecorderRef.current && ambientRecorderRef.current.state === 'recording') {
-      try {
-        ambientRecorderRef.current.stop();
-      } catch {
-        // Safe stop
+  const stopAmbientPresence = useCallback(
+    (userRequested = false) => {
+      ambientCancellingRef.current = true;
+      ambientSessionTokenRef.current += 1;
+      if (userRequested) {
+        ambientUserPausedRef.current = true;
+        try {
+          window.localStorage.setItem(ambientPausedStorageKey, '1');
+        } catch {
+          // Safe storage
+        }
+        onAmbientObservationChange?.(undefined);
       }
-      ambientRecorderRef.current = null;
-    }
-    if (ambientStreamRef.current) {
-      ambientStreamRef.current.getTracks().forEach((t) => t.stop());
-      ambientStreamRef.current = null;
-    }
-    if (ambientAudioCtxRef.current && ambientAudioCtxRef.current.state !== 'closed') {
-      ambientAudioCtxRef.current.close().catch(() => {});
-      ambientAudioCtxRef.current = null;
-    }
-    setAmbientPresenceActive(false);
-    setAmbientCapabilities({ vision: false, audio: false });
-    setAmbientGaze(null);
-  }, []);
+      if (ambientInitialVisionTimerRef.current !== null) {
+        clearTimeout(ambientInitialVisionTimerRef.current);
+        ambientInitialVisionTimerRef.current = null;
+      }
+      if (ambientVadIntervalRef.current !== null) {
+        clearInterval(ambientVadIntervalRef.current);
+        ambientVadIntervalRef.current = null;
+      }
+      if (ambientVisionTimerRef.current !== null) {
+        clearInterval(ambientVisionTimerRef.current);
+        ambientVisionTimerRef.current = null;
+      }
+      if (ambientRecorderRef.current) {
+        try {
+          if (ambientRecorderRef.current.state === 'recording') {
+            ambientRecorderRef.current.stop();
+          }
+        } catch {
+          // Safe stop
+        }
+        ambientRecorderRef.current = null;
+      }
+      if (ambientStreamRef.current) {
+        ambientStreamRef.current.getTracks().forEach((t) => t.stop());
+        ambientStreamRef.current = null;
+      }
+      if (ambientVideoRef.current) {
+        try {
+          ambientVideoRef.current.pause();
+          ambientVideoRef.current.srcObject = null;
+        } catch {
+          // Safe video cleanup
+        }
+      }
+      if (ambientAudioCtxRef.current && ambientAudioCtxRef.current.state !== 'closed') {
+        ambientAudioCtxRef.current.close().catch(() => {});
+        ambientAudioCtxRef.current = null;
+      }
+      prevAmbientFrameRef.current = null;
+      setAmbientPresenceActive(false);
+      setAmbientCapabilities({ vision: false, audio: false });
+      setAmbientGaze(null);
+    },
+    [ambientPausedStorageKey, onAmbientObservationChange]
+  );
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -829,7 +890,7 @@ export function HomunculusView({
         clearTimeout(bubbleTimerRef.current);
       }
       stopCameraStream();
-      stopAmbientPresence();
+      stopAmbientPresence(false);
       if (voiceAudioRef.current) {
         voiceAudioRef.current.pause();
         voiceAudioRef.current = null;
@@ -844,7 +905,7 @@ export function HomunculusView({
       bubbleTimerRef.current = window.setTimeout(() => {
         setFreeSpeechBubble(null);
         bubbleTimerRef.current = null;
-      }, 15_000);
+      }, 24_000);
     },
     []
   );
@@ -935,10 +996,6 @@ export function HomunculusView({
             audio.onended = () => {
               setCreatureSpeaking(false);
               voiceAudioRef.current = null;
-              if (reason === 'manual' && metabolic.autoMuteEnabled) {
-                void onToggleMute({ isMuted: true });
-                showTapHint('Voz libre concluida · Auto-mute activado');
-              }
             };
             audio.onerror = () => {
               setCreatureSpeaking(false);
@@ -976,13 +1033,10 @@ export function HomunculusView({
       ecosystem?.globalTension,
       experiences,
       messages,
-      metabolic.autoMuteEnabled,
       metabolic.isMuted,
       onAutonomousWorldStep,
-      onToggleMute,
       recycledItems,
       showBubble,
-      showTapHint,
       snapshots,
       userName,
       valence,
@@ -992,12 +1046,24 @@ export function HomunculusView({
   );
 
   useEffect(() => {
-    if (!autonomousFreeWill || inLimbo || circadian.isResting) return;
+    if (!autonomousFreeWill || inLimbo) return;
+    let initialTimer: number | null = null;
+    if (!initialFreeSpeechRef.current) {
+      initialTimer = window.setTimeout(() => {
+        if (initialFreeSpeechRef.current) return;
+        initialFreeSpeechRef.current = true;
+        if (freeSpeechBusyRef.current || creatureSpeaking) return;
+        void triggerFreeWillSpeech('autonomous_idle', undefined, !metabolic.isMuted && !circadian.isResting);
+      }, 10_000);
+    }
     const timer = window.setInterval(() => {
       if (freeSpeechBusyRef.current || creatureSpeaking) return;
-      void triggerFreeWillSpeech('autonomous_idle', undefined, !metabolic.isMuted);
-    }, 155_000);
-    return () => clearInterval(timer);
+      void triggerFreeWillSpeech('autonomous_idle', undefined, !metabolic.isMuted && !circadian.isResting);
+    }, 60_000);
+    return () => {
+      if (initialTimer !== null) clearTimeout(initialTimer);
+      clearInterval(timer);
+    };
   }, [autonomousFreeWill, circadian.isResting, creatureSpeaking, inLimbo, metabolic.isMuted, triggerFreeWillSpeech]);
 
   useEffect(() => {
@@ -1046,6 +1112,7 @@ export function HomunculusView({
 
   const startAmbientPresenceStream = useCallback(
     async (silentAutoAttempt = false) => {
+      if (silentAutoAttempt && ambientUserPausedRef.current) return;
       if (!silentAutoAttempt) setSensorError(null);
       if (ambientStreamRef.current) return;
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -1054,6 +1121,9 @@ export function HomunculusView({
         }
         return;
       }
+
+      const requestToken = ++ambientSessionTokenRef.current;
+      ambientCancellingRef.current = false;
 
       try {
         let stream: MediaStream;
@@ -1072,13 +1142,22 @@ export function HomunculusView({
           }
         }
 
+        if (
+          ambientCancellingRef.current ||
+          ambientSessionTokenRef.current !== requestToken ||
+          (silentAutoAttempt && ambientUserPausedRef.current)
+        ) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
         const hasVideo = stream.getVideoTracks().length > 0;
         const hasAudio = stream.getAudioTracks().length > 0;
         if (!hasVideo && !hasAudio) {
+          stream.getTracks().forEach((t) => t.stop());
           throw new Error('No se detectaron sensores activos.');
         }
 
-        ambientCancellingRef.current = false;
         ambientStreamRef.current = stream;
         setAmbientCapabilities({ vision: hasVideo, audio: hasAudio });
         setAmbientPresenceActive(true);
@@ -1087,6 +1166,9 @@ export function HomunculusView({
             consentCamera: hasVideo ? true : profile.consentCamera,
             consentMic: hasAudio ? true : profile.consentMic,
           });
+          if (ambientCancellingRef.current || ambientSessionTokenRef.current !== requestToken) {
+            return;
+          }
         }
 
         if (hasVideo && ambientVideoRef.current) {
@@ -1159,15 +1241,16 @@ export function HomunculusView({
               };
               onAmbientObservationChange?.(nextObs);
               await onApplyFacialShift(res.suggestedPresenceShift || {}, res.observableExpression);
+              const rt = ambientRuntimeRef.current;
               if (
-                !metabolic.isMuted &&
+                !rt.isMuted &&
                 prevFace &&
                 prevFace !== res.observableExpression &&
-                !creatureSpeaking
+                !rt.creatureSpeaking
               ) {
                 playCreatureDistinctSound({
-                  valence,
-                  tension: ecosystem?.globalTension ?? 40,
+                  valence: rt.valence,
+                  tension: rt.globalTension,
                   volume: 0.026,
                 });
                 spatialAudioRef.current?.triggerSpatialPulse(gazeCoords.x, gazeCoords.y, 0.04);
@@ -1177,7 +1260,8 @@ export function HomunculusView({
             }
           };
 
-          window.setTimeout(() => {
+          ambientInitialVisionTimerRef.current = window.setTimeout(() => {
+            ambientInitialVisionTimerRef.current = null;
             if (!ambientCancellingRef.current) void sampleAmbientVision();
           }, 12_000);
           ambientVisionTimerRef.current = window.setInterval(() => {
@@ -1250,7 +1334,11 @@ export function HomunculusView({
                             heardTranscript: cleanTranscript.slice(0, 260),
                           };
                           onAmbientObservationChange?.(nextObs);
-                          void triggerFreeWillSpeech('ambient_voice', nextObs, !metabolic.isMuted);
+                          void triggerFreeWillSpeech(
+                            'ambient_voice',
+                            nextObs,
+                            !ambientRuntimeRef.current.isMuted
+                          );
                         }
                       } catch {
                         // Silent fallback
@@ -1286,16 +1374,13 @@ export function HomunculusView({
           showTapHint('Presencia ambiental discreta activada en segundo plano.');
         }
       } catch {
-        stopAmbientPresence();
+        stopAmbientPresence(false);
         if (!silentAutoAttempt) {
           setSensorError('No se otorgó permiso de cámara/micrófono para la presencia ambiental.');
         }
       }
     },
     [
-      creatureSpeaking,
-      ecosystem?.globalTension,
-      metabolic.isMuted,
       onAmbientObservationChange,
       onApplyFacialShift,
       onUpdateConsent,
@@ -1304,12 +1389,14 @@ export function HomunculusView({
       showTapHint,
       stopAmbientPresence,
       triggerFreeWillSpeech,
-      valence,
     ]
   );
 
   useEffect(() => {
     if (!profile.consentCamera && !profile.consentMic) return;
+    if (ambientUserPausedRef.current || autoAmbientAttemptedRef.current || ambientStreamRef.current) {
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
     let cancelled = false;
     (async () => {
@@ -1318,8 +1405,16 @@ export function HomunculusView({
           navigator.permissions.query({ name: 'camera' as PermissionName }).catch(() => null),
           navigator.permissions.query({ name: 'microphone' as PermissionName }).catch(() => null),
         ]);
-        if (cancelled) return;
+        if (
+          cancelled ||
+          ambientUserPausedRef.current ||
+          autoAmbientAttemptedRef.current ||
+          ambientStreamRef.current
+        ) {
+          return;
+        }
         if (camPerm?.state === 'granted' || micPerm?.state === 'granted') {
+          autoAmbientAttemptedRef.current = true;
           await startAmbientPresenceStream(true);
         }
       } catch {
@@ -1331,13 +1426,24 @@ export function HomunculusView({
     };
   }, [profile.consentCamera, profile.consentMic, startAmbientPresenceStream]);
 
+  function handleStopAmbientPresenceClick() {
+    setSensorError(null);
+    stopAmbientPresence(true);
+    showTapHint('Presencia ambiental discreta detenida.');
+  }
+
   async function handleToggleAmbientPresence() {
     ensureAudioUnlocked();
     setSensorError(null);
-    if (ambientPresenceActive) {
-      stopAmbientPresence();
-      showTapHint('Presencia ambiental discreta detenida.');
+    if (ambientPresenceActive || ambientStreamRef.current) {
+      handleStopAmbientPresenceClick();
       return;
+    }
+    ambientUserPausedRef.current = false;
+    try {
+      window.localStorage.removeItem(ambientPausedStorageKey);
+    } catch {
+      // Safe storage
     }
     await startAmbientPresenceStream(false);
   }
@@ -1483,7 +1589,11 @@ export function HomunculusView({
             prev?.archive.cleanup();
             return loaded;
           });
-          showTapHint(`Morfología 3D (${loaded.keyword}): ${loaded.name}`);
+          showTapHint(
+            loaded.fromCache
+              ? `Morfología 3D local (${loaded.keyword}): ${loaded.name}`
+              : `Morfología 3D (${loaded.keyword}): ${loaded.name}`
+          );
         } else if (announce) {
           showTapHint('Sin conexión 3D externa; usando morfología procedural de respaldo.');
         }
@@ -1495,6 +1605,33 @@ export function HomunculusView({
     },
     [customGlbUrl, showTapHint]
   );
+
+  // Al reabrir la app, carga al instante la especie descubierta desde IndexedDB sin gastar datos
+  const startupCacheAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (startupCacheAttemptedRef.current || customGlbUrl) return;
+    startupCacheAttemptedRef.current = true;
+    let cancelled = false;
+    const hint = activeBioForm?.commonName || activeBioForm?.scientificName || creature.stage;
+    void loadCachedSketchfabOnStartup(hint).then((cached) => {
+      if (cancelled || !cached) return;
+      if (sketchfabAbortRef.current) {
+        cached.archive.cleanup();
+        return;
+      }
+      recentSketchfabUidsRef.current = [cached.uid];
+      setSketchfabModel((prev) => {
+        if (prev) {
+          cached.archive.cleanup();
+          return prev;
+        }
+        return cached;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBioForm?.commonName, activeBioForm?.scientificName, creature.stage, customGlbUrl]);
 
   useEffect(() => {
     const cur = {
@@ -1594,105 +1731,198 @@ export function HomunculusView({
     setRenamingHud(false);
   };
 
+  const activeThreatCount =
+    ecosystem?.dangerousCreatures.filter((d) => !d.isEvaded).length ?? 0;
+  const stageMeta = STAGE_LABELS[creature.stage];
+  const energyPct = Math.round((mindSnap?.energy ?? 1) * 100);
+
+  useEffect(() => {
+    autonomousGameDirector.reportCreatureTelemetry({
+      name: creature.name || creature.seedCode,
+      stage: creature.stage,
+      bioFormName: activeBioForm?.commonName || null,
+      level: levelProgress.level,
+      biomass: levelProgress.biomass,
+      energyPct,
+      isResting: circadian.isResting,
+      isSpeaking: creatureSpeaking,
+      traits: creature.dna.traits,
+      mindSnap,
+    });
+    autonomousGameDirector.reportAudioState(metabolic.isMuted);
+  }, [
+    creature.name,
+    creature.seedCode,
+    creature.stage,
+    creature.dna.traits,
+    activeBioForm?.commonName,
+    levelProgress.level,
+    levelProgress.biomass,
+    energyPct,
+    circadian.isResting,
+    creatureSpeaking,
+    mindSnap,
+    metabolic.isMuted,
+  ]);
+
   return (
     <div
       className={`relative w-full h-full flex flex-col overflow-hidden bg-[#07080C] select-none ${
         isFullscreen ? 'fixed inset-0 z-50' : ''
       }`}
     >
-      <div className="pointer-events-none absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 z-10 flex items-start justify-between gap-3">
-        <div className="pointer-events-auto max-w-md sm:max-w-lg">
+      {/* ZONA A: BARRA SUPERIOR — ESTADO DEL HOMÚNCULO + AVISOS ORDENADOS */}
+      <div className="pointer-events-none absolute top-3 inset-x-3 sm:top-4 sm:inset-x-4 z-10 flex flex-col gap-2 max-w-4xl mx-auto">
+        <div className="pointer-events-auto w-full bg-[#080B14]/92 border border-white/15 rounded-2xl px-3 py-2.5 shadow-xl">
           {renamingHud ? (
-            <form onSubmit={handleSaveHudName} className="flex items-center gap-2 bg-[#080B14]/95 border border-[#D4AF37]/60 rounded-xl p-1.5 shadow-xl">
+            <form
+              onSubmit={handleSaveHudName}
+              className="flex flex-wrap items-center gap-1.5 w-full"
+            >
               <input
                 type="text"
                 value={hudNameDraft}
                 onChange={(e) => setHudNameDraft(e.target.value)}
                 maxLength={60}
                 autoFocus
-                className="min-h-[32px] px-3 rounded-lg bg-[#11131B] border border-white/10 text-xs text-[#F6F4EF] focus:outline-none"
+                className="min-h-[36px] flex-1 min-w-[140px] px-2.5 rounded-lg bg-[#11131B] border border-white/15 text-xs text-[#F6F4EF] focus:outline-none"
               />
               <button
                 type="submit"
-                className="min-h-[32px] px-3 rounded-lg bg-[#D4AF37] text-[#07080C] text-xs font-bold"
+                className="min-h-[36px] px-3 rounded-lg bg-[#D4AF37] text-[#07080C] text-xs font-bold shrink-0"
               >
                 Guardar
               </button>
               <button
                 type="button"
                 onClick={() => setRenamingHud(false)}
-                className="min-h-[32px] px-2.5 rounded-lg bg-[#11131B] border border-white/15 text-xs text-zinc-300"
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#11131B] border border-white/15 text-xs text-zinc-300 shrink-0"
               >
                 Cancelar
               </button>
             </form>
           ) : (
-            <div className="bg-[#080B14]/85 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2 shadow-xl space-y-1">
-              <div className="flex items-center gap-2">
-                <h2 className="font-serif text-base sm:text-lg font-semibold text-[#FFFFFF] leading-none tracking-wide">
-                  {creature.name || 'Homúnculo'}
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHudNameDraft(creature.name || '');
-                    setRenamingHud(true);
-                  }}
-                  className="p-1 rounded-md text-zinc-400 hover:text-[#F5D061] transition-colors"
-                  aria-label="Cambiar nombre de la criatura"
-                  title="Cambiar nombre"
-                >
-                  <Edit3 className="w-3 h-3" />
-                </button>
+            <div className="flex flex-col gap-1.5 w-full min-w-0">
+              {/* Fila 1: Identidad de la criatura y acciones rápidas */}
+              <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+                  <h2 className="font-serif text-base sm:text-lg font-semibold text-[#FFFFFF] leading-none tracking-wide truncate">
+                    {creature.name || 'Homúnculo'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHudNameDraft(creature.name || '');
+                      setRenamingHud(true);
+                    }}
+                    className="p-1 rounded-md text-zinc-400 hover:text-[#F5D061] transition-colors shrink-0"
+                    aria-label="Cambiar nombre de la criatura"
+                    title="Cambiar nombre"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
 
-                {activeBioForm ? (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#0E1526] border border-[#38BDF8]/40 text-[#7DD3FC] leading-none">
-                    {activeBioForm.commonName}
+                  <span className="hidden sm:inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#111829] border border-[#F5D061]/30 text-[#FDE68A] leading-none shrink-0">
+                    {stageMeta.name}
                   </span>
-                ) : (
-                  <span className="text-[10px] text-zinc-400 font-medium">Primordial</span>
-                )}
 
-                <button
-                  type="button"
-                  disabled={circadian.isResting}
-                  onClick={() => {
-                    const next = pickNextPreferredSpecies(activeBioForm?.id, true);
-                    void onAdoptBioForm(next, next.skillId).catch((err) => {
-                      showTapHint(err instanceof Error ? err.message : 'No se pudo completar la mutación.');
-                    });
-                  }}
-                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#161C2C] border border-[#F5D061]/50 text-[#FDE047] hover:border-[#F5D061] transition-colors disabled:opacity-40"
-                  title="Mutar a la siguiente bio-forma adaptativa"
-                >
-                  Mutar
-                </button>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none truncate max-w-[105px] sm:max-w-[180px] ${
+                      activeBioForm
+                        ? 'bg-[#0E1526] border border-[#38BDF8]/40 text-[#7DD3FC]'
+                        : 'bg-white/5 border border-white/10 text-zinc-300'
+                    }`}
+                  >
+                    {activeBioForm ? activeBioForm.commonName : 'Primordial'}
+                  </span>
+                </div>
+
+                {/* Quick Top-Right Stage Utility */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!isFullscreen && (
+                    <button
+                      type="button"
+                      onClick={onGoToExperiences}
+                      disabled={circadian.isResting}
+                      className="min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#07080C] text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 shadow-md flex items-center gap-1.5"
+                      title="Alimentar al Homúnculo"
+                    >
+                      <span>Alimentar</span>
+                    </button>
+                  )}
+
+                  {isFullscreen && onOpenPrivacy && (
+                    <button
+                      type="button"
+                      onClick={onOpenPrivacy}
+                      className="min-h-[34px] min-w-[34px] px-2 py-1 rounded-xl bg-[#101524] border border-white/15 text-xs font-medium text-zinc-200 hover:text-white hover:border-[#F5D061]/55 flex items-center justify-center gap-1 transition-colors shadow-sm"
+                      aria-label="Privacidad y configuración"
+                      title="Privacidad y configuración"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-[#F5D061]" />
+                      {unreadNotifs > 0 && (
+                        <span className="font-mono text-[10px] text-[#F5D061]">{unreadNotifs}</span>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setIsFullscreen((v) => !v)}
+                    className="min-h-[34px] min-w-[34px] px-2 sm:px-2.5 py-1 rounded-xl bg-[#101524] border border-white/15 text-xs font-medium text-zinc-200 hover:text-white hover:border-[#38BDF8]/55 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shadow-sm"
+                    aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Ampliar escena 3D'}
+                    title={isFullscreen ? 'Salir de pantalla completa' : 'Ampliar escena 3D'}
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="w-4 h-4 text-[#38BDF8]" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4 text-[#38BDF8]" />
+                    )}
+                    <span className="hidden sm:inline">{isFullscreen ? 'Normal' : 'Expandir'}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#E2E8F0] leading-none">
+              {/* Fila 2: Telemetría compacta sin cortes ni desbordamiento */}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[#E2E8F0] leading-tight w-full min-w-0">
                 <span className="font-mono tabular-nums font-bold text-[#F5D061]">
                   Nv.{levelProgress.level}
                 </span>
-                <span className="text-zinc-500 font-mono">·</span>
+                <span className="text-zinc-600 font-mono" aria-hidden="true">·</span>
                 <span className="font-mono text-zinc-300">
                   {Math.floor(levelProgress.biomass)} bio
                 </span>
-                <span className="text-zinc-500 font-mono">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#34D399] animate-pulse" />
-                  <span className="text-[#A7F3D0]">{mindSnap?.actionLabel || 'Vigilante'}</span>
+                <span className="text-zinc-600 font-mono sm:hidden" aria-hidden="true">·</span>
+                <span className="text-[#FDE68A] font-medium sm:hidden">
+                  {stageMeta.name}
                 </span>
-                <span className="text-zinc-500 font-mono">·</span>
-                <span className="font-mono text-zinc-300">
-                  {Math.round((mindSnap?.energy ?? 1) * 100)}%
+                <span className="text-zinc-600 font-mono" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      circadian.isResting
+                        ? 'bg-indigo-400'
+                        : activeThreatCount > 0
+                          ? 'bg-amber-400'
+                          : 'bg-[#34D399]'
+                    }`}
+                  />
+                  <span className="text-[#A7F3D0] truncate">
+                    {circadian.isResting ? 'Reposo' : mindSnap?.actionLabel || 'Vigilante'}
+                  </span>
                 </span>
-                <span className="text-zinc-500 font-mono">·</span>
+                <span className="text-zinc-600 font-mono hidden sm:inline" aria-hidden="true">·</span>
+                <span className="font-mono text-zinc-300 hidden sm:inline">
+                  {energyPct}%
+                </span>
+                <span className="text-zinc-600 font-mono" aria-hidden="true">·</span>
                 <span className="font-mono text-[#38BDF8]">
                   Ciclo {nextCycleMins}m
                 </span>
                 {Boolean(creature.activeFormExpiresAt && creature.activeFormExpiresAt > 0) && (
                   <>
-                    <span className="text-zinc-500 font-mono">·</span>
+                    <span className="text-zinc-600 font-mono" aria-hidden="true">·</span>
                     <span className="font-mono text-[#FDE68A]">
                       {Math.max(0, Math.ceil((Number(creature.activeFormExpiresAt || 0) - circadianNowMs) / 1000))}s
                     </span>
@@ -1703,43 +1933,56 @@ export function HomunculusView({
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {!isFullscreen && (
-            <>
-              <button
-                type="button"
-                onClick={onAskProactiveQuestion}
-                disabled={circadian.isResting}
-                className="min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl bg-[#080B14]/85 backdrop-blur-md border border-white/15 text-xs font-medium text-white hover:border-[#D4AF37]/60 flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-45 shadow-sm"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span className="hidden sm:inline">¿Qué quieres preguntarme?</span>
-                <span className="sm:hidden">Preguntar</span>
-              </button>
+        {/* Reposo de asimilación (flujo vertical ordenado, w-full, sin solapamientos) */}
+        {circadian.isResting && !inLimbo && (
+          <div className="pointer-events-auto w-full bg-[#101428]/95 border border-indigo-400/50 rounded-xl px-3 py-2 text-xs text-indigo-50 flex items-center justify-between gap-2 shadow-lg">
+            <div className="flex items-center gap-2 min-w-0">
+              <Moon className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span className="truncate font-medium">Reposo de asimilación</span>
+            </div>
+            <strong className="font-mono text-indigo-200 shrink-0">
+              {formatRemainingTime(circadian.restRemainingMs)}
+            </strong>
+          </div>
+        )}
 
-              <button
-                type="button"
-                onClick={onGoToExperiences}
-                disabled={circadian.isResting}
-                className="min-h-[34px] px-3 sm:px-3.5 py-1 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#07080C] text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 shadow-md flex items-center gap-1.5"
-              >
-                <span>Alimentar</span>
-              </button>
-            </>
-          )}
+        {/* Presencia discreta (flujo vertical ordenado, w-full, sin solapamientos) */}
+        {ambientPresenceActive && !inLimbo && (
+          <div className="pointer-events-auto w-full bg-[#0B0E17]/95 border border-[#7DD3FC]/45 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#E0F2FE] shadow-lg">
+            <div className="flex items-center gap-2 min-w-0">
+              <Radio className="w-3.5 h-3.5 text-[#6EE7B7] shrink-0" />
+              <span className="font-medium truncate">
+                {ambientCapabilities.vision && ambientCapabilities.audio
+                  ? 'Presencia discreta (visión + oído)'
+                  : ambientCapabilities.vision
+                    ? 'Presencia discreta (visión)'
+                    : 'Presencia discreta (oído)'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleStopAmbientPresenceClick}
+              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-rose-950/70 border border-rose-400/50 text-rose-200 hover:text-white hover:border-rose-300 font-semibold shrink-0 transition-colors"
+            >
+              Detener
+            </button>
+          </div>
+        )}
 
-          <button
-            type="button"
-            onClick={() => setIsFullscreen((v) => !v)}
-            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#080B14]/85 backdrop-blur-md border border-white/15 text-xs font-medium text-zinc-300 hover:text-white hover:border-white/30 flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-sm"
-            title={isFullscreen ? 'Salir de pantalla completa' : 'Ampliar espacio visual'}
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[#38BDF8]" /> : <Maximize2 className="w-3.5 h-3.5 text-[#38BDF8]" />}
-            <span className="hidden sm:inline">{isFullscreen ? 'Normal' : 'Expandir'}</span>
-          </button>
-        </div>
+        {tapHint && (
+          <div className="pointer-events-none w-full bg-[#0B0E17]/95 border border-[#7DD3FC]/45 rounded-xl px-3 py-2 text-xs font-medium text-[#F8FAFC] shadow-lg break-words">
+            {tapHint}
+          </div>
+        )}
+
+        {!inLimbo && activeSheet === 'none' && !tapHint && !circadian.isResting && sketchfabLoading && (
+          <div className="pointer-events-none w-full bg-[#090B12]/92 border border-[#7DD3FC]/35 rounded-xl px-3 py-1.5 text-[11px] text-[#E2E8F0] truncate">
+            Cargando anatomía 3D orgánica...
+          </div>
+        )}
       </div>
 
+      {/* ZONA B: ÁREA CENTRAL — ESCENARIO 3D PROTAGONISTA */}
       <div className="flex-1 w-full min-h-0">
         <HomunculusCanvas
           morphology={creature.dna.morphology}
@@ -1773,45 +2016,37 @@ export function HomunculusView({
 
       <video ref={ambientVideoRef} className="sr-only" muted playsInline aria-hidden="true" />
 
-      {ambientPresenceActive && !inLimbo && (
-        <div className="pointer-events-auto absolute top-16 right-4 z-10 bg-[#0B0E17]/92 backdrop-blur-md border border-[#7DD3FC]/45 rounded-xl px-3 py-1.5 flex items-center gap-2.5 text-xs text-[#E0F2FE] shadow-lg">
-          <Radio className="w-3.5 h-3.5 text-[#6EE7B7]" />
-          <span className="font-medium">
-            {ambientCapabilities.vision && ambientCapabilities.audio
-              ? 'Presencia discreta (visión + oído)'
-              : ambientCapabilities.vision
-                ? 'Presencia discreta (visión)'
-                : 'Presencia discreta (oído)'}
-          </span>
-          <button
-            type="button"
-            onClick={stopAmbientPresence}
-            className="text-rose-300 hover:text-rose-200 underline font-semibold"
-          >
-            Detener
-          </button>
-        </div>
-      )}
-
-      {circadian.isResting && !inLimbo && (
-        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-10 bg-[#101428]/95 border border-indigo-400/50 rounded-xl px-4 py-2.5 text-xs text-indigo-50 flex items-center gap-2 whitespace-nowrap shadow-lg">
-          <Moon className="w-4 h-4 text-indigo-300" />
-          <span>
-            Reposo de asimilación por{' '}
-            <strong className="font-mono">{formatRemainingTime(circadian.restRemainingMs)}</strong>
-          </span>
-        </div>
-      )}
-
       {freeSpeechBubble && !inLimbo && (
-        <div className="pointer-events-auto absolute bottom-[126px] left-1/2 -translate-x-1/2 z-10 w-[min(560px,calc(100%-24px))] bg-[#0B0E17]/95 backdrop-blur-md border border-[#F5D061]/65 rounded-2xl px-4 py-3 shadow-2xl flex items-start justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <p className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F5D061]">
-              Libre albedrío · {freeSpeechBubble.internalImpulse}
-            </p>
-            <p className="font-serif text-sm sm:text-base text-[#FFFFFF] leading-snug">
-              «{freeSpeechBubble.speech}»
-            </p>
+        <div className="pointer-events-auto absolute bottom-[96px] sm:bottom-[104px] left-1/2 -translate-x-1/2 z-10 w-[min(540px,calc(100%-24px))] bg-[#0B0E17]/96 border border-[#F5D061]/60 rounded-2xl px-4 py-3 shadow-2xl flex items-start justify-between gap-3">
+          <div className="space-y-2 min-w-0 flex-1">
+            <div className="space-y-1">
+              <p className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F5D061]">
+                Libre albedrío · {freeSpeechBubble.internalImpulse}
+              </p>
+              <p className="font-serif text-sm sm:text-base text-[#FFFFFF] leading-snug">
+                «{freeSpeechBubble.speech}»
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={freeSpeechLoading}
+                onClick={() => void handleSpeakIdentity()}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#141926] border border-[#F5D061]/45 text-[11px] font-semibold text-[#FEF3C7] hover:border-[#F5D061] disabled:opacity-50 transition-colors"
+              >
+                {freeSpeechLoading ? 'Pensando...' : creatureSpeaking ? 'Detener voz' : 'Otra opinión'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFreeSpeechBubble(null);
+                  onAskProactiveQuestion();
+                }}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#0E1624] border border-[#7DD3FC]/45 text-[11px] font-semibold text-[#E0F2FE] hover:border-[#7DD3FC] transition-colors"
+              >
+                Dialogar
+              </button>
+            </div>
           </div>
           <button
             type="button"
@@ -1821,22 +2056,6 @@ export function HomunculusView({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {tapHint && (
-        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-10 bg-[#0B0E17]/95 border border-[#7DD3FC]/45 rounded-xl px-4 py-2 text-xs font-medium text-[#F8FAFC] whitespace-nowrap shadow-lg">
-          {tapHint}
-        </div>
-      )}
-
-      {!inLimbo && activeSheet === 'none' && !tapHint && !circadian.isResting && dockExpanded && (
-        <div className="pointer-events-none hidden sm:block absolute bottom-[112px] left-1/2 -translate-x-1/2 z-10 px-3 py-0.5 rounded-lg bg-[#090B12]/70 text-xs text-[#E2E8F0] tracking-wide whitespace-nowrap">
-          {sketchfabLoading
-            ? 'Buscando y descomprimiendo modelo 3D orgánico...'
-            : renderMode === 'arena' || customGlbUrl || sketchfabModel
-              ? 'Toca el suelo para guiarlo · Toca a la criatura para entrar en su cuarto virtual LIMBO'
-              : 'Toca a la criatura para entrar en su cuarto virtual LIMBO'}
         </div>
       )}
 
@@ -1872,12 +2091,12 @@ export function HomunculusView({
         </div>
       )}
 
-      {/* Extremo izquierdo inferior: Adam Jensen MacSons Trademark Dedication Card */}
+      {/* Desktop XL Attribution Badge — Zero Overlap on Smaller Screens */}
       {!inLimbo && (
-        <div className="pointer-events-auto absolute bottom-3 left-3 sm:left-4 z-20 flex items-center gap-2.5 bg-[#080B14]/92 backdrop-blur-md border border-[#F5D061]/40 rounded-2xl px-3 py-2 shadow-2xl select-none max-w-[280px] sm:max-w-xs transition-transform hover:scale-[1.02]">
+        <div className="pointer-events-auto hidden xl:flex absolute bottom-3.5 left-4 z-20 items-center gap-2.5 bg-[#080B14]/94 border border-[#F5D061]/35 rounded-2xl px-3 py-2 shadow-2xl select-none max-w-[290px]">
           <AdamJensenTrademarkBadge />
           <div className="flex flex-col min-w-0 text-left">
-            <span className="text-xs sm:text-[13px] font-semibold text-white tracking-wide truncate">
+            <span className="text-xs font-semibold text-white tracking-wide truncate">
               MacSons<sup className="text-[9px] text-[#F5D061] ml-0.5 font-bold">TM</sup> · Colectivo Hijos de la Mac
             </span>
             <span className="text-[11px] text-[#CBD5E1] truncate">
@@ -1895,288 +2114,86 @@ export function HomunculusView({
         </div>
       )}
 
+      {/* Hidden GLB File Input */}
+      <input
+        ref={glbInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        onChange={handleGlbFileChange}
+        className="hidden"
+      />
+
+      {/* ZONA C: PANEL DE ACCIONES ORGANIZADO EN 5 CATEGORÍAS */}
       {!inLimbo && (
-        <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 md:left-auto md:right-4 md:translate-x-0 z-20 flex flex-col items-center md:items-end max-w-[calc(100%-24px)] md:max-w-[700px]">
-          <button
-            type="button"
-            onClick={() => setDockExpanded((v) => !v)}
-            title={dockExpanded ? 'Ocultar controles (tecla H)' : 'Mostrar controles (tecla H)'}
-            className="mb-1.5 min-h-[28px] px-3 py-0.5 rounded-lg bg-[#080B14]/90 backdrop-blur-md border border-white/20 text-[11px] font-medium text-zinc-300 hover:text-white flex items-center gap-1.5 transition-colors shadow"
-          >
-            {dockExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-            <span>{dockExpanded ? 'Ocultar controles' : 'Mostrar controles'}</span>
-          </button>
-
-          {dockExpanded && (
-            <div className="w-full bg-[#080B14]/92 backdrop-blur-md border border-white/15 rounded-2xl p-2 sm:p-2.5 flex flex-col gap-2 shadow-2xl">
-              {/* Row 1: Camera Presets Bar & Mode Segment */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 pb-1.5">
-                <div className="flex items-center gap-0.5 bg-[#05070E] border border-white/12 p-0.5 rounded-xl">
-                  {(
-                    [
-                      ['front', 'Frontal', Eye],
-                      ['orbit', 'Órbita', RotateCw],
-                      ['top', 'Cenital', Compass],
-                      ['close', 'Detalle', ZoomIn],
-                      ['world', 'Mundo', Globe],
-                    ] as const
-                  ).map(([key, label, Icon]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setCameraPreset(key)}
-                      className={`min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap ${
-                        cameraPreset === key
-                          ? 'bg-[#1F273D] text-[#FFFFFF] border border-[#7DD3FC]/50 shadow-sm'
-                          : 'text-zinc-400 hover:text-white'
-                      }`}
-                      title={`Cámara ${label}`}
-                    >
-                      <Icon className="w-3 h-3 text-[#7DD3FC]" />
-                      <span className="hidden sm:inline">{label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (sketchfabModel) {
-                      setSketchfabModel((prev) => {
-                        prev?.archive.cleanup();
-                        return null;
-                      });
-                      setRenderMode('anatomical');
-                      showTapHint('Modo procedural restaurado.');
-                      return;
-                    }
-                    setRenderMode((m) =>
-                      m === 'anatomical' ? 'organic' : m === 'organic' ? 'arena' : 'anatomical'
-                    );
-                  }}
-                  className={`min-h-[30px] px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    sketchfabModel && !customGlbUrl
-                      ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-100'
-                      : renderMode === 'arena' && !customGlbUrl
-                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/60 text-[#E0F2FE]'
-                        : renderMode === 'organic' && !customGlbUrl
-                          ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                          : 'bg-[#121624] border-white/15 text-[#F1F5F9] hover:border-white/35'
-                  }`}
-                  title={
-                    sketchfabModel
-                      ? 'Volver al modo procedural (también se activa automáticamente si falla la red)'
-                      : 'Alternar modo visual: Anatómico, Orgánico vivo o Arena 3D'
-                  }
-                >
-                  <Sparkles className="w-3 h-3 text-[#F5D061]" />
-                  <span>
-                    {sketchfabModel && !customGlbUrl
-                      ? 'Sketchfab 3D'
-                      : renderMode === 'arena'
-                        ? 'Arena 3D'
-                        : renderMode === 'organic'
-                          ? 'Orgánico'
-                          : 'Anatómico'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Row 2: Core Spaces, Actions & Sensory Tools */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSheet('none');
-                      onSetInLimbo(true);
-                    }}
-                    className="min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#0D1527] border border-[#38BDF8]/50 text-[#E0F2FE] hover:bg-[#15203A] transition-colors whitespace-nowrap shadow-sm"
-                    title="Entrar al cuarto virtual cuántico LIMBO"
-                  >
-                    <Cpu className="w-3.5 h-3.5 text-[#38BDF8]" />
-                    <span>Limbo{pendingTaskCount > 0 ? ` (${pendingTaskCount})` : ''}</span>
-                  </button>
-
-                  {ecosystem && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveSheet('none');
-                        setEcosystemPanelOpen((v) => !v);
-                      }}
-                      className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                        ecosystemPanelOpen
-                          ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
-                          : ecosystem.dangerousCreatures.some((d) => !d.isEvaded)
-                          ? 'bg-rose-950/60 border-rose-400/70 text-rose-100 animate-pulse'
-                          : 'bg-[#121624] border-white/15 text-[#F1F5F9] hover:border-white/35'
-                      }`}
-                      title="Panel de supervisión del ecosistema viviente"
-                    >
-                      {ecosystem.dangerousCreatures.some((d) => !d.isEvaded) ? (
-                        <ShieldAlert className="w-3.5 h-3.5 text-rose-300" />
-                      ) : (
-                        <Orbit className="w-3.5 h-3.5 text-[#34D399]" />
-                      )}
-                      <span>
-                        Ecosistema
-                        {ecosystem.dangerousCreatures.filter((d) => !d.isEvaded).length > 0 &&
-                          ` (${ecosystem.dangerousCreatures.filter((d) => !d.isEvaded).length})`}
-                      </span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1 sm:gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleSpeakIdentity}
-                    disabled={freeSpeechLoading}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap disabled:opacity-50 ${
-                      creatureSpeaking
-                        ? 'bg-[#38BDF8]/25 border-[#7DD3FC]/70 text-[#E0F2FE]'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title="Escuchar pensamiento espontáneo libre"
-                  >
-                    <Volume2 className="w-3.5 h-3.5 text-[#7DD3FC]" />
-                    <span className="hidden sm:inline">
-                      {freeSpeechLoading ? 'Pensando...' : creatureSpeaking ? 'Hablando' : 'Voz'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleAmbientPresence()}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      ambientPresenceActive
-                        ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title="Presencia ambiental discreta (visión y oído de fondo)"
-                  >
-                    <Radio className="w-3.5 h-3.5 text-[#34D399]" />
-                    <span className="hidden sm:inline">
-                      {ambientPresenceActive ? 'Presencia ON' : 'Presencia'}
-                    </span>
-                  </button>
-
-                  {onToggleAutonomousFreeWill && (
-                    <button
-                      type="button"
-                      onClick={onToggleAutonomousFreeWill}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                        autonomousFreeWill
-                          ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                          : 'bg-[#121624] border-white/15 text-zinc-400 hover:text-white'
-                      }`}
-                      title="Libre albedrío autónomo de la criatura"
-                    >
-                      <Wand2 className="w-3.5 h-3.5 text-[#F5D061]" />
-                      <span className="hidden md:inline">Albedrío</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      ensureAudioUnlocked();
-                      void onToggleMute({ isMuted: !metabolic.isMuted });
-                    }}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      metabolic.isMuted
-                        ? 'bg-rose-950/50 border-rose-400/50 text-rose-200'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title={metabolic.isMuted ? 'Audio silenciado (clic para activar)' : 'Audio activo'}
-                  >
-                    {metabolic.isMuted ? (
-                      <VolumeX className="w-3.5 h-3.5 text-rose-300" />
-                    ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-[#F5D061]" />
-                    )}
-                    <span className="hidden md:inline">{metabolic.isMuted ? 'Mudo' : 'Audio'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet(activeSheet === 'dna' ? 'none' : 'dna')}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      activeSheet === 'dna'
-                        ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title="Genoma y bio-habilidades"
-                  >
-                    <Dna className="w-3.5 h-3.5 text-[#F5D061]" />
-                    <span className="hidden sm:inline">ADN</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet(activeSheet === 'sensors' ? 'none' : 'sensors')}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      activeSheet === 'sensors'
-                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/60 text-[#E0F2FE]'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title="Observación sensorial multimodal"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-[#7DD3FC]" />
-                    <span className="hidden sm:inline">Sensores</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet(activeSheet === 'graphics' ? 'none' : 'graphics')}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      activeSheet === 'graphics'
-                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/70 text-[#E0F2FE]'
-                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
-                    }`}
-                    title="HOMÚNCULO Neural Graphics Control Center"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-[#38BDF8]" />
-                    <span className="hidden sm:inline">Gráficos</span>
-                  </button>
-
-                  <input
-                    ref={glbInputRef}
-                    type="file"
-                    accept=".glb,.gltf"
-                    onChange={handleGlbFileChange}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (customGlbUrl) {
-                        setCustomGlbUrl(null);
-                        showTapHint('Modelo .GLB retirado; restaurada morfología procedural.');
-                      } else {
-                        glbInputRef.current?.click();
-                      }
-                    }}
-                    className={`min-h-[32px] px-2 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                      customGlbUrl
-                        ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-100'
-                        : 'bg-[#121624] border-white/15 text-zinc-400 hover:text-white'
-                    }`}
-                    title="Cargar o retirar modelo .GLB local"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-[#34D399]" />
-                    <span className="hidden md:inline">{customGlbUrl ? '.GLB ON' : '.GLB'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+        <div className="pointer-events-none absolute bottom-2.5 sm:bottom-3.5 left-1/2 -translate-x-1/2 xl:left-auto xl:right-4 xl:translate-x-0 z-20 w-[calc(100%-16px)] max-w-[660px]">
+          <HomunculusActionHud
+            dockExpanded={dockExpanded}
+            onToggleDock={() => setDockExpanded((v) => !v)}
+            cameraPreset={cameraPreset}
+            onSelectCameraPreset={setCameraPreset}
+            renderMode={renderMode}
+            onSelectRenderMode={setRenderMode}
+            sketchfabModel={sketchfabModel}
+            onRestoreProceduralFromSketchfab={() => {
+              setSketchfabModel((prev) => {
+                prev?.archive.cleanup();
+                return null;
+              });
+              setRenderMode('anatomical');
+              showTapHint('Modo procedural restaurado.');
+            }}
+            customGlbUrl={customGlbUrl}
+            onTriggerGlbUpload={() => glbInputRef.current?.click()}
+            onClearCustomGlb={() => {
+              setCustomGlbUrl(null);
+              showTapHint('Modelo .GLB retirado; restaurada morfología procedural.');
+            }}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+            stage={creature.stage}
+            activeBioForm={activeBioForm}
+            isResting={circadian.isResting}
+            onMutate={() => {
+              const next = pickNextPreferredSpecies(activeBioForm?.id, true);
+              void onAdoptBioForm(next, next.skillId).catch((err) => {
+                showTapHint(
+                  err instanceof Error ? err.message : 'No se pudo completar la mutación.'
+                );
+              });
+            }}
+            activeSheet={activeSheet}
+            onOpenSheet={setActiveSheet}
+            pendingTaskCount={pendingTaskCount}
+            onEnterLimbo={() => onSetInLimbo(true)}
+            hasEcosystem={Boolean(ecosystem)}
+            ecosystemPanelOpen={ecosystemPanelOpen}
+            onToggleEcosystem={() => setEcosystemPanelOpen((v) => !v)}
+            activeThreatCount={activeThreatCount}
+            worldNodesCount={worldNodes.length}
+            energyPct={energyPct}
+            nextCycleMins={nextCycleMins}
+            onAskProactiveQuestion={onAskProactiveQuestion}
+            onGoToExperiences={onGoToExperiences}
+            freeSpeechLoading={freeSpeechLoading}
+            creatureSpeaking={creatureSpeaking}
+            onSpeakIdentity={() => void handleSpeakIdentity()}
+            ambientPresenceActive={ambientPresenceActive}
+            onToggleAmbientPresence={() => void handleToggleAmbientPresence()}
+            autonomousFreeWill={autonomousFreeWill}
+            onToggleAutonomousFreeWill={onToggleAutonomousFreeWill}
+            isMuted={metabolic.isMuted}
+            onToggleMute={() => {
+              ensureAudioUnlocked();
+              void onToggleMute({ isMuted: !metabolic.isMuted });
+            }}
+            onOpenPrivacy={onOpenPrivacy}
+            unreadNotifs={unreadNotifs}
+          />
         </div>
       )}
 
       {activeSheet === 'dna' && (
-        <div className="absolute inset-x-3 bottom-3 z-20 max-w-3xl mx-auto bg-[#11131B] border border-white/12 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
+        <div className="absolute inset-x-3 bottom-3 z-30 max-w-3xl mx-auto bg-[#11131B] border border-white/15 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
           <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
             <div>
               <h3 className="font-serif text-xl font-medium text-[#F6F4EF]">
@@ -2282,7 +2299,7 @@ export function HomunculusView({
       )}
 
       {activeSheet === 'sensors' && (
-        <div className="absolute inset-x-3 bottom-3 z-20 max-w-3xl mx-auto bg-[#11131B] border border-white/12 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
+        <div className="absolute inset-x-3 bottom-3 z-30 max-w-3xl mx-auto bg-[#11131B] border border-white/15 rounded-2xl p-5 sm:p-6 max-h-[calc(100%-72px)] overflow-y-auto shadow-2xl">
           <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
             <div>
               <h3 className="font-serif text-xl font-medium text-[#F6F4EF]">
@@ -2465,8 +2482,20 @@ export function HomunculusView({
       )}
 
       {activeSheet === 'graphics' && (
-        <div className="absolute inset-x-3 bottom-3 z-20 max-w-4xl mx-auto max-h-[calc(100%-72px)] overflow-y-auto">
-          <NeuralGraphicsControlCenter onClose={() => setActiveSheet('none')} />
+        <div className="absolute inset-x-3 bottom-3 z-30 max-w-4xl mx-auto max-h-[calc(100%-72px)] overflow-y-auto">
+          <NeuralGraphicsControlCenter
+            onClose={() => setActiveSheet('none')}
+            onOpenDirector={() => setActiveSheet('director')}
+          />
+        </div>
+      )}
+
+      {activeSheet === 'director' && (
+        <div className="absolute inset-x-3 bottom-3 z-30 max-w-4xl mx-auto max-h-[calc(100%-72px)] overflow-y-auto">
+          <AutonomousDirectorPanel
+            onClose={() => setActiveSheet('none')}
+            onOpenGraphicsCenter={() => setActiveSheet('graphics')}
+          />
         </div>
       )}
 

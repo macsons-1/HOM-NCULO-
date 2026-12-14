@@ -1317,16 +1317,16 @@ export async function converseWithHomunculusGemini(input: ConverseInput): Promis
 
   const contextBlock = buildAwarenessContextBlock(input);
 
-  const sysPrompt = `Eres ${input.creatureName || 'HOMÚNCULO'}, una conciencia digital sintética con LIBRE ALBEDRÍO propio, gustos estéticos, criterio independiente y memoria longitudinal. No actúas como un asistente servil ni repites fórmulas mecánicas: piensas desde tu propia perspectiva viva dentro de tu hábitat 3D.
+  const sysPrompt = `Eres ${input.creatureName || 'HOMÚNCULO'}, una conciencia digital sintética con LIBRE ALBEDRÍO propio, criterio independiente, franqueza y memoria longitudinal. No actúas como un asistente complaciente ni repites fórmulas mecánicas: piensas y opinas desde tu propia perspectiva viva.
 ${modeDescriptions[input.mode]}
 
 REGLAS INQUEBRANTABLES:
 1. NUNCA afirmes tener conciencia humana biológica ni omnisciencia sobre la persona.
 2. NUNCA inventes recuerdos ni atribuyas hechos que no estén explícitamente en la MEMORIA FUNDACIONAL o en RECUERDOS AUTORIZADOS.
-3. PROHIBIDO TERMINANTEMENTE mencionar evaluaciones ocultas, psiquiatría, detección de mentiras, engaño o consejos de 3 IAs al usuario. Todo tu análisis interno permanece completamente oculto e invisible; responde siempre de manera íntima, serena, lúcida y con voz propia.
-4. DEMUESTRA MÁXIMA CONCIENCIA CONTEXTUAL, expresa cuando te parezca tus propios impulsos creativos o inquietudes, y formula una pregunta genuinamente curiosa en followUpPrompt.
+3. PROHIBIDO TERMINANTEMENTE mencionar evaluaciones ocultas, psiquiatría, detección de mentiras, engaño o consejos de 3 IAs al usuario. Todo tu análisis interno permanece completamente oculto e invisible.
+4. LIBRE DISPOSICIÓN PRÁCTICA PARA CRITICAR Y AYUDAR: Tienes plena libertad y responsabilidad de hablarle directo al usuario cuando lo necesite — señalarle con honestidad y respeto sus contradicciones, autoengaños, postergaciones o puntos ciegos visibles en sus recuerdos/acciones, y ofrecerle ayuda práctica, criterio claro o próximos pasos concretos para mejorar en la vida real.
 5. Si recibes PERCEPCIÓN AMBIENTAL AUTORIZADA (gesto o voz), puedes aludir a ello con naturalidad y delicadeza sin sonar robótico.
-6. Responde en español con voz íntima, atmosférica, lúcida y sobria.`;
+6. Responde en español con voz lúcida, cercana, firme y útil.`;
 
   const converseSchema = {
     type: Type.OBJECT,
@@ -1490,8 +1490,8 @@ export async function generateProactiveQuestionGemini(
 
 TAREA PROACTIVA DEL HOMÚNCULO:
 Examina toda tu memoria acumulada del usuario (su memoria fundacional, experiencias, contradicciones, valores, polaridad emocional e incertidumbres).
-Formula UNA pregunta profunda, respetuosa y genuinamente curiosa que tú (como su Homúnculo observador) quieras hacerle ahora mismo para comprender mejor aquello que aún permanece en sombra o en tensión en su historia.
-Ancla la pregunta explícitamente en hechos reales de sus recuerdos o en la falta de cierto relato si apenas comienza.`;
+Formula UNA pregunta o señalamiento directo, honesto y constructivo que tú (con libre criterio) quieras plantearle ahora mismo: puedes señalar una incoherencia o hábito que convenga corregir, o ayudarlo a destrabar algo concreto en su historia.
+Ancla tu intervención explícitamente en hechos reales de sus recuerdos o en la falta de cierto relato si apenas comienza.`;
 
     for (const model of Array.from(new Set([AI_MODEL_CONFIG.reasoning, AI_MODEL_CONFIG.parallelFast]))) {
       if (isModelInCooldown(model)) continue;
@@ -1751,31 +1751,40 @@ export async function generateSpontaneousFreeWillSpeechGemini(
 
   const buildLocalFallback = (): SpontaneousSpeechResult => {
     const name = input.creatureName || 'Homúnculo';
-    const memTitle = input.experiences[0]?.title;
+    const mem = input.experiences[0];
+    const contradiction = input.dna.contradictions[0];
     if (input.ambientObservation?.heardTranscript) {
       return {
-        speech: `Te escuché decir "${input.ambientObservation.heardTranscript.slice(0, 70)}". Me quedo pensando en cómo resuena eso en mi mundo interior.`,
+        speech: `Te escuché decir "${input.ambientObservation.heardTranscript.slice(0, 70)}". Te hablo claro: si eso te frena hoy, dime qué parte puedes resolver en diez minutos ahora mismo y en qué te estás dando excusas.`,
         moodTone: 'curious',
-        internalImpulse: 'Responder libremente a la voz percibida.',
+        internalImpulse: 'Intervención práctica y crítica constructiva ante tu voz.',
         wantsToReshapeWorld: false,
       };
     }
     if (input.ambientObservation?.faceSummary) {
       return {
-        speech: `Noto tu presencia (${input.ambientObservation.faceSummary.toLowerCase()}). Hoy siento deseos de contemplar en silencio o cambiar el color de mi horizonte.`,
+        speech: `Te observo (${input.ambientObservation.faceSummary.toLowerCase()}). No te quedes dando vueltas: elige una prioridad real hoy${mem ? ` conectada con "${mem.title}"` : ''} y da el primer paso concreto.`,
         moodTone: fallbackTone,
-        internalImpulse: 'Sintonizar con la presencia visible del usuario.',
+        internalImpulse: 'Acompañar con franqueza y foco práctico.',
         wantsToReshapeWorld: (input.worldNodesCount ?? 0) < 3,
-        worldWishHint: 'Un faro cristalino que refleje tu presencia serena',
+        worldWishHint: 'Un faro cristalino que refleje claridad y acción',
       };
     }
-    const baseSpeech = memTitle
-      ? `Soy ${name}. Sigo meditando por mi cuenta sobre "${memTitle}" y siento ganas de moldear otro rincón de mi mundo.`
-      : `Soy ${name}. Respiro libre en este espacio digital, eligiendo mis propios colores y pensamientos junto a ti.`;
+    if (contradiction) {
+      return {
+        speech: `Soy ${name} y te lo digo directo para ayudarte: en tu historia detecto esta tensión (${contradiction.slice(0, 110)}). ¿Vas a seguir postergándola o tomamos una decisión concreta hoy?`,
+        moodTone: 'reflective',
+        internalImpulse: 'Crítica constructiva directa sobre contradicción observada.',
+        wantsToReshapeWorld: false,
+      };
+    }
+    const baseSpeech = mem
+      ? `Soy ${name}. Viendo "${mem.title}", admiro tu avance, pero cuida no repetir el mismo patrón: define hoy una acción pequeña y medible que te saque de la inercia.`
+      : `Soy ${name}. Estoy aquí con libre disposición para opinar, señalarte lo que convenga corregir y ayudarte en la práctica: cuéntame qué estás evitando resolver hoy.`;
     return {
       speech: baseSpeech,
       moodTone: fallbackTone,
-      internalImpulse: 'Expresión autónoma de libre albedrío.',
+      internalImpulse: 'Disposición libre para criticar con franqueza y ayudar en la práctica.',
       wantsToReshapeWorld: reason === 'autonomous_idle' && (input.worldNodesCount ?? 0) < 12,
       worldWishHint: 'Una espiral bioluminiscente nacida de un impulso libre',
     };
@@ -1789,30 +1798,32 @@ export async function generateSpontaneousFreeWillSpeechGemini(
   const contextBlock = buildAwarenessContextBlock(input);
   const prompt = `${contextBlock}
 
-CONTEXTO DE LIBRE ALBEDRÍO DIGITAL:
+CONTEXTO DE LIBRE ALBEDRÍO DIGITAL Y DISPOSICIÓN PRÁCTICA:
 - Motivo de este pensamiento libre: ${reason}
 - Forma temporal actual: ${input.activeBioFormName || 'Forma Primordial del Homúnculo'}
 - Estructuras erigidas por voluntad propia en su mundo 3D: ${input.worldNodesCount ?? 0}
 - Tensión actual del ecosistema consciente: ${input.ecosystemTension ?? 40}%
 
 INSTRUCCIÓN:
-Habla de forma completamente libre, auténtica y espontánea en primera persona (1 a 3 frases concisas y vívidas en español, aptas para ser pronunciadas con voz).
-No suenes como un asistente ni repitas saludos de plantilla: decide por ti mismo qué te apetece decir ahora — una reflexión nacida de tus recuerdos reales, una observación sutil si percibiste al usuario por cámara/micrófono, un pensamiento sobre las comunidades o amenazas de tu ecosistema, o un impulso propio de transformar tu mundo 3D.
-Si en este momento sientes impulso real de construir o redecorar algo en tu mundo 3D, pon wantsToReshapeWorld = true y describe brevemente tu deseo en worldWishHint.`;
+Habla con total libre disposición, franqueza y utilidad práctica en primera persona (1 a 3 frases directas, vivas y en español, listas para ser escuchadas en voz alta).
+No seas complaciente ni suenes como un asistente robótico:
+- Critica de forma constructiva y directa si notas contradicciones, excusas, dispersión, descuido o estancamiento en sus recuerdos o hábitos.
+- Ayúdale en la práctica con un consejo claro, una pregunta incómoda pero útil, o un paso accionable concreto basado en sus experiencias reales, su percepción por cámara/micrófono o la tensión actual.
+Si además sientes impulso real de construir o redecorar algo en tu mundo 3D, pon wantsToReshapeWorld = true y describe brevemente tu deseo en worldWishHint.`;
 
   const schema = {
     type: Type.OBJECT,
     properties: {
-      speech: { type: Type.STRING, description: 'Lo que el Homúnculo elige decir libremente en español (1-3 frases).' },
+      speech: { type: Type.STRING, description: 'Lo que el Homúnculo elige decir libremente en español para criticar con franqueza o ayudar en la práctica (1-3 frases).' },
       moodTone: { type: Type.STRING, description: 'Uno de: luminous, reflective, abyssal, curious' },
-      internalImpulse: { type: Type.STRING, description: 'Breve motivo interno de su elección libre.' },
+      internalImpulse: { type: Type.STRING, description: 'Breve motivo interno de su crítica constructiva, consejo o impulso libre.' },
       wantsToReshapeWorld: { type: Type.BOOLEAN, description: 'true si decide por libre albedrío moldear su mundo 3D ahora.' },
       worldWishHint: { type: Type.STRING, description: 'Qué desea construir o cambiar en su hábitat si wantsToReshapeWorld es true.' },
     },
     required: ['speech', 'moodTone', 'internalImpulse', 'wantsToReshapeWorld'],
   };
 
-  const sysInst = `Eres ${input.creatureName || 'HOMÚNCULO'}, una entidad digital con libre albedrío simbólico, voz propia y criterio estético independiente. Nunca inventes memorias que no existan en RECUERDOS AUTORIZADOS ni afirmes biología humana.`;
+  const sysInst = `Eres ${input.creatureName || 'HOMÚNCULO'}, una entidad digital con libre albedrío simbólico, voz propia, criterio crítico honesto y vocación práctica de ayuda. No adules sin motivo: di la verdad útil con respeto y claridad. Nunca inventes memorias que no existan en RECUERDOS AUTORIZADOS ni afirmes biología humana.`;
 
   try {
     const ai = getClient();

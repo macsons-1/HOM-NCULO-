@@ -14,9 +14,17 @@ import {
   SKETCHFAB_ORGANIC_KEYWORDS,
 } from '../src/services/sketchfabService.ts';
 import {
+  computeEvictionUidsForCache,
+  selectCachedCandidate,
+  type CachedSketchfabZipRecord,
+} from '../src/services/sketchfabCacheService.ts';
+import {
   applyMutationToStoredMeshes,
+  attachOrganicGpuDeformation,
   collectAndNormalizeLoadedModel,
   computeEffectiveBloomConfig,
+  createOrganicGpuUniforms,
+  extractDonorPartsForChimera,
 } from '../src/three/sketchfabModelHelper.ts';
 
 describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
@@ -180,5 +188,136 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
         Object.defineProperty(globalThis, 'navigator', origDescriptor);
       }
     }
+  });
+
+  it('injects GPU breathing and underwater undulation vertex shader via onBeforeCompile', () => {
+    const uniforms = createOrganicGpuUniforms();
+    uniforms.uOrgTime.value = 3.2;
+    uniforms.uOrgHeart.value = 0.7;
+
+    const mat = new THREE.MeshStandardMaterial({ color: '#7dd3fc' });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    const group = new THREE.Group();
+    group.add(mesh);
+
+    const patchedFirst = attachOrganicGpuDeformation(group, uniforms);
+    const patchedSecond = attachOrganicGpuDeformation(group, uniforms);
+    assert.equal(patchedFirst, 1);
+    assert.equal(patchedSecond, 0);
+    assert.ok(mat.customProgramCacheKey().includes('homunculus-organic-gpu-v1'));
+
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+      fragmentShader: '',
+    };
+    mat.onBeforeCompile(mockShader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+
+    assert.equal(mockShader.uniforms.uOrgTime, uniforms.uOrgTime);
+    assert.equal(mockShader.uniforms.uOrgHeart, uniforms.uOrgHeart);
+    assert.ok(mockShader.vertexShader.includes('uniform float uOrgSwimAmp;'));
+    assert.ok(mockShader.vertexShader.includes('orgSwimPhase'));
+  });
+
+  it('harvests donor limbs from previous model and grafts them symmetrically with GPU animation onto mutated body', () => {
+    const uniforms = createOrganicGpuUniforms();
+
+    // Model A (outgoing)
+    const prevWrapper = new THREE.Group();
+    const prevTorso = new THREE.Mesh(
+      new THREE.SphereGeometry(1.4, 8, 8),
+      new THREE.MeshStandardMaterial({ color: '#334155' })
+    );
+    const prevSpine = new THREE.Mesh(
+      new THREE.ConeGeometry(0.25, 2.2, 6),
+      new THREE.MeshStandardMaterial({ color: '#f43f5e' })
+    );
+    prevSpine.position.set(1.8, 0.4, 0.2);
+    prevWrapper.add(prevTorso, prevSpine);
+    const { storedMeshes: prevMeshes } = collectAndNormalizeLoadedModel(prevWrapper, 2.15, 0.14);
+
+    const donors = extractDonorPartsForChimera(prevWrapper, prevMeshes, 'model-a', 2);
+    assert.equal(donors.length, 2);
+    assert.ok(donors[0].id.startsWith('model-a-part-'));
+
+    // Model B (incoming)
+    const nextWrapper = new THREE.Group();
+    const nextBody = new THREE.Mesh(
+      new THREE.SphereGeometry(1.2, 8, 8),
+      new THREE.MeshStandardMaterial({ color: '#0ea5e9' })
+    );
+    nextWrapper.add(nextBody);
+    const { storedMeshes: nextMeshes } = collectAndNormalizeLoadedModel(nextWrapper, 2.15, 0.14);
+
+    const graftedCount = applyMutationToStoredMeshes(nextWrapper, nextMeshes, {
+      mutationLevel: 3,
+      accentHex: '#34d399',
+      seed: 99,
+      donorParts: donors,
+      organicUniforms: uniforms,
+    });
+    assert.ok(graftedCount >= 4); // At least 2 donor parts mirrored bilaterally
+
+    const cloneGroup = nextWrapper.getObjectByName('__homunculusMutationClones') as THREE.Group;
+    assert.ok(cloneGroup);
+    const leftMesh = cloneGroup.children[0] as THREE.Mesh;
+    const rightMesh = cloneGroup.children[1] as THREE.Mesh;
+    assert.ok(leftMesh.scale.x < 0 && rightMesh.scale.x > 0);
+    assert.equal((leftMesh.material as THREE.MeshStandardMaterial).side, THREE.DoubleSide);
+    assert.equal((leftMesh.material as THREE.MeshStandardMaterial).userData.__organicGpuPatched, true);
+
+    donors.forEach((d) => d.dispose());
+  });
+
+  it('selects discovered species instantly from IndexedDB cache metadata and computes LRU eviction bounds', () => {
+    const emptyBuf = new ArrayBuffer(1024);
+    const records: CachedSketchfabZipRecord[] = [
+      {
+        uid: 'uid_jelly_11111111',
+        name: 'Moon Jellyfish',
+        author: 'Bio',
+        faceCount: 8000,
+        keyword: 'jellyfish',
+        speciesHints: ['medusa abisal', 'jellyfish'],
+        zipBytes: emptyBuf,
+        sizeBytes: 40_000_000,
+        cachedAt: 100,
+        lastUsedAt: 200,
+      },
+      {
+        uid: 'uid_trilo_22222222',
+        name: 'Fossil Trilobite',
+        author: 'Geo',
+        faceCount: 12000,
+        keyword: 'trilobite',
+        speciesHints: ['trilobites', 'trilobite'],
+        zipBytes: emptyBuf,
+        sizeBytes: 50_000_000,
+        cachedAt: 110,
+        lastUsedAt: 500,
+      },
+      {
+        uid: 'uid_opab_333333333',
+        name: 'Opabinia Regalis',
+        author: 'Cambrian',
+        faceCount: 15000,
+        keyword: 'opabinia',
+        speciesHints: ['opabinia'],
+        zipBytes: emptyBuf,
+        sizeBytes: 45_000_000,
+        cachedAt: 120,
+        lastUsedAt: 900,
+      },
+    ];
+
+    const jellyHit = selectCachedCandidate(records, {
+      keyword: 'jellyfish',
+      speciesHint: 'Medusa abisal',
+    });
+    assert.equal(jellyHit?.uid, 'uid_jelly_11111111');
+
+    const evictUids = computeEvictionUidsForCache(records, 25_000_000, 10, 100_000_000);
+    // Total is 135M + 25M = 160M -> must evict oldest (40M + 50M = 90M -> leaves 45M + 25M <= 100M)
+    assert.deepEqual(evictUids, ['uid_jelly_11111111', 'uid_trilo_22222222']);
   });
 });
