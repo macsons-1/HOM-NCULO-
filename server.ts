@@ -43,6 +43,7 @@ import {
   triggerGraphicRobotWorkflow,
 } from './server/githubService.ts';
 import {
+  SketchfabBlockedModelError,
   fetchSketchfabGltfZipBuffer,
   getConfiguredSketchfabToken,
   isValidSketchfabUid,
@@ -321,6 +322,10 @@ app.get('/api/sketchfab/model/:uid/download', verifyLocalSession, async (req: Lo
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.send(buffer);
   } catch (err) {
+    if (err instanceof SketchfabBlockedModelError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
     console.error('Sketchfab download proxy error:', err);
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Error descargando paquete glTF desde Sketchfab.',

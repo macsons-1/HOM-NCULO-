@@ -8,13 +8,22 @@ import {
   saveSketchfabZipToCache,
 } from './sketchfabCacheService';
 
+import {
+  isAllowedAnimalOrCreatureSketchfabModel,
+  isHumanOrNonCreatureText,
+} from '../utils/creatureDownloadFilter';
+
 export const SKETCHFAB_ORGANIC_KEYWORDS = [
   'opabinia',
   'jellyfish',
   'trilobite',
-  'cell',
   'microorganism',
   'crustacean',
+  'octopus',
+  'shark',
+  'dinosaur',
+  'creature',
+  'animal',
 ] as const;
 
 export interface SketchfabSearchCandidate {
@@ -25,6 +34,8 @@ export interface SketchfabSearchCandidate {
   author: string;
   license: string;
   gltfSizeBytes: number | null;
+  categories?: string[];
+  tags?: string[];
 }
 
 export interface ExtractedGltfArchive {
@@ -83,23 +94,40 @@ export function pickSketchfabKeyword(hint?: string, rng: () => number = Math.ran
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  if (h.includes('opabinia') || h.includes('anomalocaris') || h.includes('cambric')) {
-    return 'opabinia';
-  }
-  if (h.includes('medusa') || h.includes('jelly') || h.includes('cnidar') || h.includes('abyss')) {
-    return 'jellyfish';
-  }
-  if (h.includes('trilobit') || h.includes('fos') || h.includes('arthropod') || h.includes('carapace')) {
-    return 'trilobite';
-  }
-  if (h.includes('celul') || h.includes('cell') || h.includes('germinal') || h.includes('amoeb')) {
-    return 'cell';
-  }
-  if (h.includes('micro') || h.includes('bacteria') || h.includes('radiolar') || h.includes('tardig')) {
-    return 'microorganism';
-  }
-  if (h.includes('crustac') || h.includes('cangrej') || h.includes('crab') || h.includes('shrimp') || h.includes('nautil')) {
-    return 'crustacean';
+
+  if (!isHumanOrNonCreatureText(h)) {
+    if (h.includes('opabinia') || h.includes('anomalocaris') || h.includes('cambric')) {
+      return 'opabinia';
+    }
+    if (h.includes('medusa') || h.includes('jelly') || h.includes('cnidar') || h.includes('abyss')) {
+      return 'jellyfish';
+    }
+    if (h.includes('trilobit') || h.includes('fos') || h.includes('arthropod') || h.includes('carapace')) {
+      return 'trilobite';
+    }
+    if (
+      h.includes('celul') ||
+      h.includes('germinal') ||
+      h.includes('amoeb') ||
+      h.includes('micro') ||
+      h.includes('bacteria') ||
+      h.includes('radiolar') ||
+      h.includes('tardig')
+    ) {
+      return 'microorganism';
+    }
+    if (h.includes('crustac') || h.includes('cangrej') || h.includes('crab') || h.includes('shrimp') || h.includes('nautil')) {
+      return 'crustacean';
+    }
+    if (h.includes('pulpo') || h.includes('octopus') || h.includes('calamar') || h.includes('squid') || h.includes('kraken')) {
+      return 'octopus';
+    }
+    if (h.includes('tiburon') || h.includes('shark') || h.includes('orca') || h.includes('ballena') || h.includes('whale') || h.includes('delfin')) {
+      return 'shark';
+    }
+    if (h.includes('dino') || h.includes('rex') || h.includes('raptor') || h.includes('saur')) {
+      return 'dinosaur';
+    }
   }
 
   const idx = Math.floor(Math.max(0, Math.min(0.9999, rng())) * SKETCHFAB_ORGANIC_KEYWORDS.length);
@@ -311,6 +339,11 @@ export async function extractGltfArchiveFromZip(
   const createLoadingManager = () => {
     const manager = new THREE.LoadingManager();
     manager.setURLModifier((url) => resolveAssetUrl(url));
+    const safeLoader = new SafeTextureLoader(manager);
+    manager.addHandler(
+      /(?:textures\/|\.(png|jpe?g|webp|ktx2|gif|bmp|tga|dds|svg)|^data:image\/)/i,
+      safeLoader
+    );
     manager.onError = () => {
       // Gracefully prevent missing optional texture errors from halting the application
     };
@@ -328,6 +361,67 @@ export async function extractGltfArchiveFromZip(
   };
 }
 
+export class SafeTextureLoader extends THREE.Loader {
+  load(
+    url: string,
+    onLoad?: (texture: THREE.Texture) => void,
+    onProgress?: (event: ProgressEvent) => void,
+    _onError?: (err: unknown) => void
+  ): THREE.Texture {
+    const texture = new THREE.Texture();
+    const fallbackPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgAB/6X99wAAAABJRU5ErkJggg==';
+
+    const resolvedUrl = this.manager.resolveURL(url);
+
+    if (typeof Image === 'undefined') {
+      if (onLoad) setTimeout(() => onLoad(texture), 0);
+      return texture;
+    }
+
+    const fallbackImage = new Image();
+    fallbackImage.src = fallbackPng;
+
+    const useFallback = () => {
+      texture.image = fallbackImage;
+      texture.needsUpdate = true;
+      if (onLoad) onLoad(texture);
+    };
+
+    if (!resolvedUrl || resolvedUrl === fallbackPng) {
+      useFallback();
+      return texture;
+    }
+
+    const image = new Image();
+    image.crossOrigin = this.crossOrigin || 'anonymous';
+
+    this.manager.itemStart(resolvedUrl);
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      this.manager.itemEnd(resolvedUrl);
+    };
+
+    image.onload = () => {
+      texture.image = image;
+      texture.needsUpdate = true;
+      finish();
+      if (onLoad) onLoad(texture);
+    };
+
+    image.onerror = () => {
+      finish();
+      useFallback();
+    };
+
+    image.src = resolvedUrl;
+    return texture;
+  }
+}
+
 async function getSessionHeaders(): Promise<HeadersInit | null> {
   const session = await getCurrentLocalSession();
   if (!session) return null;
@@ -340,6 +434,9 @@ async function getSessionHeaders(): Promise<HeadersInit | null> {
 export async function loadCachedSketchfabOnStartup(
   speciesHint?: string
 ): Promise<LoadedSketchfabEvolutionModel | null> {
+  if (speciesHint && isHumanOrNonCreatureText(speciesHint)) {
+    return null;
+  }
   try {
     const fallbackKeyword = speciesHint ? pickSketchfabKeyword(speciesHint) : undefined;
     const cached = await findCachedSketchfabForReopen(speciesHint, fallbackKeyword);
@@ -369,6 +466,10 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<LoadedSketchfabEvolutionModel | null> {
+  if (options.keywordHint && isHumanOrNonCreatureText(options.keywordHint)) {
+    return null;
+  }
+
   const keyword = pickSketchfabKeyword(options.keywordHint);
 
   // 1. Instant IndexedDB cache hit when mutating toward an already-discovered species/keyword
@@ -434,7 +535,15 @@ export async function fetchRandomSketchfabEvolutionModel(options: {
       models?: SketchfabSearchCandidate[];
     };
 
-    const candidates = Array.isArray(searchPayload.models) ? searchPayload.models : [];
+    const rawCandidates = Array.isArray(searchPayload.models) ? searchPayload.models : [];
+    const candidates = rawCandidates.filter((c) =>
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: c.name,
+        categories: c.categories,
+        tags: c.tags,
+        queryKeyword: searchPayload.keyword || keyword,
+      })
+    );
     if (candidates.length === 0) {
       return null;
     }

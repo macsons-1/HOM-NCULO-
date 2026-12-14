@@ -427,13 +427,17 @@ export function buildWorldEnvironmentRig(
     bumpScale: 0.042,
     emissiveMap: floorMaps.emissiveMap,
     emissive: new THREE.Color('#ffffff'),
-    emissiveIntensity: inLimbo ? 0.95 : 0.52,
-    roughness: inLimbo ? 0.28 : 0.52,
-    metalness: inLimbo ? 0.48 : 0.22,
-    clearcoat: inLimbo ? 0.75 : 0.35,
-    clearcoatRoughness: 0.22,
+    emissiveIntensity: inLimbo ? 0.16 : 0.05,
+    roughness: inLimbo ? 0.62 : 0.85,
+    metalness: inLimbo ? 0.22 : 0.08,
+    clearcoat: inLimbo ? 0.25 : 0.05,
+    clearcoatRoughness: 0.45,
     transparent: true,
-    opacity: inLimbo ? 0.98 : 0.85,
+    opacity: inLimbo ? 0.42 : 0.16,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const ringMat = new THREE.MeshBasicMaterial({
     color: inLimbo ? chamberColor : goldColor,
@@ -573,7 +577,7 @@ export function buildWorldEnvironmentRig(
     geometries.push(terrainGeo);
     materials.push(terrainMat);
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-    terrainMesh.position.y = -1.64;
+    terrainMesh.position.y = -1.68;
     terrainMesh.receiveShadow = true;
     root.add(terrainMesh);
 
@@ -852,9 +856,9 @@ export function buildWorldEnvironmentRig(
         float heightFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
         float radial = sin(vUv.x * 6.28318 * 3.0 + uTime * 0.4) * 0.5 + 0.5;
         float shimmer = sin(vWorldPos.y * 4.0 - uTime * 1.5 + vWorldPos.x * 2.0) * 0.5 + 0.5;
-        float alpha = heightFade * (0.12 + shimmer * 0.08 + radial * 0.06) * (1.0 + uVoicePulse * 0.75);
+        float alpha = heightFade * (0.04 + shimmer * 0.03 + radial * 0.02) * (1.0 + uVoicePulse * 0.4);
         vec3 col = mix(uColor, uGold, shimmer * 0.45);
-        gl_FragColor = vec4(col, alpha * 0.45);
+        gl_FragColor = vec4(col, alpha * 0.25);
       }
     `,
   });
@@ -1111,22 +1115,22 @@ export function buildWorldEnvironmentRig(
     const cMat = new THREE.MeshPhysicalMaterial({
       color: pColor,
       emissive: pColor,
-      emissiveIntensity: 0.7,
-      roughness: 0.2,
+      emissiveIntensity: 0.28,
+      roughness: 0.28,
       metalness: 0.38,
-      clearcoat: 0.85,
+      clearcoat: 0.75,
     });
     const aMat = new THREE.MeshPhysicalMaterial({
       color: sColor,
       transparent: true,
-      opacity: 0.3,
-      roughness: 0.12,
+      opacity: 0.14,
+      roughness: 0.2,
       depthWrite: false,
     });
     const hMat = new THREE.MeshStandardMaterial({
       color: sColor,
       emissive: sColor,
-      emissiveIntensity: 1.3,
+      emissiveIntensity: 0.45,
       metalness: 0.82,
       roughness: 0.18,
     });

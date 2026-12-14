@@ -23,6 +23,7 @@ import { AutonomousDirectorPanel } from './AutonomousDirectorPanel';
 import { neuralGraphicsCore } from '../graphics/NeuralGraphicsCore';
 import { autonomousGameDirector } from '../graphics/director/AutonomousGameDirector';
 import { convertCustomFilesToGlbUrl } from '../services/customModelService';
+import { isDinosaurSpecies } from '../three/dinosaurProceduralBuilder';
 import {
   STAGE_LABELS,
   TRAIT_METADATA,
@@ -31,6 +32,7 @@ import {
   createInitialSkillRanks,
   evaluateCircadianCycle,
   evaluateMetabolicCycle,
+  isAnimalOrCreatureSpecies,
   pickNextPreferredSpecies,
   type QuantumModuleDef,
 } from '../engine/evolutionEngine';
@@ -584,7 +586,7 @@ export function HomunculusView({
   unreadNotifs = 0,
 }: HomunculusViewProps) {
   const [cameraPreset, setCameraPreset] = useState<'front' | 'orbit' | 'top' | 'close' | 'world'>('front');
-  const [renderMode, setRenderMode] = useState<'anatomical' | 'organic' | 'arena'>('anatomical');
+  const [renderMode, setRenderMode] = useState<'anatomical' | 'organic' | 'arena'>('arena');
   const [customGlbUrl, setCustomGlbUrl] = useState<string | null>(null);
   const [sketchfabModel, setSketchfabModel] = useState<LoadedSketchfabEvolutionModel | null>(null);
   const [sketchfabLoading, setSketchfabLoading] = useState(false);
@@ -1607,10 +1609,13 @@ export function HomunculusView({
     [customGlbUrl, showTapHint]
   );
 
-  // Al reabrir la app, carga al instante la especie descubierta desde IndexedDB sin gastar datos
+  const activeDinoType = isDinosaurSpecies(activeBioForm?.id || activeBioForm?.commonName);
+  const isHumanBlockedForm = Boolean(activeBioForm && !isAnimalOrCreatureSpecies(activeBioForm));
+
+  // Al reabrir la app, carga al instante la especie animal/criatura descubierta desde IndexedDB sin gastar datos (excepto dinosaurios procedurales o formas bloqueadas)
   const startupCacheAttemptedRef = useRef(false);
   useEffect(() => {
-    if (startupCacheAttemptedRef.current || customGlbUrl) return;
+    if (startupCacheAttemptedRef.current || customGlbUrl || activeDinoType || isHumanBlockedForm) return;
     startupCacheAttemptedRef.current = true;
     let cancelled = false;
     const hint = activeBioForm?.commonName || activeBioForm?.scientificName || creature.stage;
@@ -1632,7 +1637,17 @@ export function HomunculusView({
     return () => {
       cancelled = true;
     };
-  }, [activeBioForm?.commonName, activeBioForm?.scientificName, creature.stage, customGlbUrl]);
+  }, [activeBioForm?.commonName, activeBioForm?.scientificName, activeDinoType, creature.stage, customGlbUrl, isHumanBlockedForm]);
+
+  useEffect(() => {
+    if ((activeDinoType || isHumanBlockedForm) && !customGlbUrl && sketchfabModel) {
+      sketchfabAbortRef.current?.abort();
+      setSketchfabModel((prev) => {
+        prev?.archive.cleanup();
+        return null;
+      });
+    }
+  }, [activeDinoType, customGlbUrl, isHumanBlockedForm, sketchfabModel]);
 
   useEffect(() => {
     const cur = {
@@ -1647,6 +1662,10 @@ export function HomunculusView({
       return;
     }
     prevEvolutionSigRef.current = cur;
+
+    if (activeDinoType || isHumanBlockedForm) {
+      return;
+    }
 
     const majorEvolutionChanged =
       prev.stage !== cur.stage ||
@@ -1664,6 +1683,8 @@ export function HomunculusView({
     activeBioForm?.id,
     activeBioForm?.commonName,
     activeBioForm?.scientificName,
+    activeDinoType,
+    isHumanBlockedForm,
     creature.dynamicMutations?.length,
     customGlbUrl,
     sketchfabModel,
@@ -1924,8 +1945,13 @@ export function HomunculusView({
                 {Boolean(creature.activeFormExpiresAt && creature.activeFormExpiresAt > 0) && (
                   <>
                     <span className="text-zinc-600 font-mono" aria-hidden="true">·</span>
-                    <span className="font-mono text-[#FDE68A]">
-                      {Math.max(0, Math.ceil((Number(creature.activeFormExpiresAt || 0) - circadianNowMs) / 1000))}s
+                    <span className="font-mono text-[#FDE68A]" title="Tiempo restante de la forma actual (bloqueada 5 minutos)">
+                      {(() => {
+                        const remSec = Math.max(0, Math.ceil((Number(creature.activeFormExpiresAt || 0) - circadianNowMs) / 1000));
+                        const mm = Math.floor(remSec / 60).toString().padStart(2, '0');
+                        const ss = (remSec % 60).toString().padStart(2, '0');
+                        return `${mm}:${ss}`;
+                      })()}
                     </span>
                   </>
                 )}

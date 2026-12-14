@@ -18,6 +18,7 @@ import {
   createInitialMetabolicCycle,
   createInitialSkillRanks,
   evaluateMetabolicCycle,
+  isAnimalOrCreatureSpecies,
 } from '../engine/evolutionEngine';
 import type {
   BioFormBlueprint,
@@ -69,6 +70,13 @@ export function EvolutionView({
     useState<LoadedSketchfabEvolutionModel | null>(null);
 
   useEffect(() => {
+    if (activeBioForm && !isAnimalOrCreatureSpecies(activeBioForm)) {
+      setCachedSketchfabModel((prev) => {
+        prev?.archive.cleanup();
+        return null;
+      });
+      return;
+    }
     let cancelled = false;
     const hint = activeBioForm?.commonName || activeBioForm?.scientificName || creature.stage;
     void loadCachedSketchfabOnStartup(hint).then((cached) => {
@@ -85,7 +93,7 @@ export function EvolutionView({
     return () => {
       cancelled = true;
     };
-  }, [activeBioForm?.commonName, activeBioForm?.scientificName, creature.stage]);
+  }, [activeBioForm, creature.stage]);
 
   useEffect(() => {
     return () => {

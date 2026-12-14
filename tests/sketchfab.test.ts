@@ -6,10 +6,12 @@ import {
   isAllowedSketchfabArchiveUrl,
   isValidSketchfabUid,
   sanitizeSketchfabKeyword,
+  searchSketchfabModels,
 } from '../server/sketchfabService.ts';
 import {
   extractGltfArchiveFromZip,
   fetchRandomSketchfabEvolutionModel,
+  loadCachedSketchfabOnStartup,
   pickSketchfabKeyword,
   SKETCHFAB_ORGANIC_KEYWORDS,
 } from '../src/services/sketchfabService.ts';
@@ -26,6 +28,14 @@ import {
   createOrganicGpuUniforms,
   extractDonorPartsForChimera,
 } from '../src/three/sketchfabModelHelper.ts';
+import {
+  isAllowedAnimalOrCreatureSketchfabModel,
+  isHumanOrNonCreatureText,
+} from '../src/utils/creatureDownloadFilter.ts';
+import {
+  isAnimalOrCreatureSpecies,
+  pickNextPreferredSpecies,
+} from '../src/engine/metamorphosisCatalog.ts';
 
 describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
   it('validates Sketchfab UIDs, keywords, and SSRF-safe archive URLs', () => {
@@ -52,16 +62,21 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
     assert.equal(isAllowedSketchfabArchiveUrl('https://evil.example.org/payload.zip'), false);
   });
 
-  it('picks organic and marine keywords from hints and fallback pool', () => {
+  it('picks animal and creature keywords from hints and fallback pool while blocking human terms', () => {
     assert.equal(pickSketchfabKeyword('Medusa abisal'), 'jellyfish');
     assert.equal(pickSketchfabKeyword('Trilobite fosil'), 'trilobite');
     assert.equal(pickSketchfabKeyword('Opabinia regalis'), 'opabinia');
-    assert.equal(pickSketchfabKeyword('Célula germinal'), 'cell');
+    assert.equal(pickSketchfabKeyword('Célula germinal'), 'microorganism');
     assert.equal(pickSketchfabKeyword('Microorganismo'), 'microorganism');
     assert.equal(pickSketchfabKeyword('Crustáceo marino'), 'crustacean');
+    assert.equal(pickSketchfabKeyword('Pulpo gigante'), 'octopus');
+    assert.equal(pickSketchfabKeyword('Tiburón blanco'), 'shark');
+    assert.equal(pickSketchfabKeyword('Velociraptor'), 'dinosaur');
 
     const picked = pickSketchfabKeyword(undefined, () => 0.5);
     assert.ok((SKETCHFAB_ORGANIC_KEYWORDS as readonly string[]).includes(picked));
+    assert.equal(sanitizeSketchfabKeyword('Homo sapiens'), SKETCHFAB_ORGANIC_KEYWORDS[0]);
+    assert.equal(sanitizeSketchfabKeyword('Anime Girl'), SKETCHFAB_ORGANIC_KEYWORDS[0]);
   });
 
   it('extracts .gltf, .bin, and textures with JSZip and maps URLs via THREE.LoadingManager', async () => {
@@ -151,7 +166,7 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
     root.add(core, fin);
     wrapper.add(root);
 
-    const { storedMeshes, normalizedScale } = collectAndNormalizeLoadedModel(root, 2.15, 0.14);
+    const { storedMeshes, normalizedScale } = collectAndNormalizeLoadedModel(root, 1.6, 0.12);
     assert.equal(storedMeshes.length, 2);
     assert.ok(normalizedScale > 0 && normalizedScale < 1);
     assert.ok((core.material as THREE.MeshStandardMaterial).emissiveIntensity <= 0.42);
@@ -159,7 +174,7 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
     const boxAfter = new THREE.Box3().setFromObject(root);
     const sizeAfter = boxAfter.getSize(new THREE.Vector3());
     const maxDimAfter = Math.max(sizeAfter.x, sizeAfter.y, sizeAfter.z);
-    assert.ok(Math.abs(maxDimAfter - 2.15) < 0.05);
+    assert.ok(Math.abs(sizeAfter.y - 1.6) < 0.05);
 
     const clonesLv2 = applyMutationToStoredMeshes(wrapper, storedMeshes, {
       mutationLevel: 2,
@@ -328,5 +343,136 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
     const evictUids = computeEvictionUidsForCache(records, 25_000_000, 10, 100_000_000);
     // Total is 135M + 25M = 160M -> must evict oldest (40M + 50M = 90M -> leaves 45M + 25M <= 100M)
     assert.deepEqual(evictUids, ['uid_jelly_11111111', 'uid_trilo_22222222']);
+  });
+
+  it('strictly allows only animals and creatures while blocking humans, humanoids, and characters', async () => {
+    // Word-boundary safety: animals containing "man"/"men" substrings must be allowed
+    assert.equal(isHumanOrNonCreatureText('Manta Ray'), false);
+    assert.equal(isHumanOrNonCreatureText('Praying Mantis'), false);
+    assert.equal(isHumanOrNonCreatureText('Black Caiman'), false);
+    assert.equal(isHumanOrNonCreatureText('Axolotl Salamander'), false);
+
+    // Human & humanoid blocks
+    assert.equal(isHumanOrNonCreatureText('Human Male'), true);
+    assert.equal(isHumanOrNonCreatureText('Homo sapiens sapiens'), true);
+    assert.equal(isHumanOrNonCreatureText('Hombre de Neandertal'), true);
+    assert.equal(isHumanOrNonCreatureText('Anime Girl Avatar'), true);
+    assert.equal(isHumanOrNonCreatureText('Medieval Knight Soldier'), true);
+    assert.equal(isHumanOrNonCreatureText('Human Skull'), true);
+
+    // Sketchfab candidate gate
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Great White Shark',
+        categories: [{ slug: 'animals-pets' }],
+        tags: ['ocean', 'predator'],
+        queryKeyword: 'shark',
+      }),
+      true
+    );
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'T-Rex Dinosaur Skeleton',
+        categories: [{ slug: 'science-technology' }],
+        tags: ['dinosaur', 'fossil'],
+        queryKeyword: 'dinosaur',
+      }),
+      true
+    );
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Aurelia aurita',
+        categories: [{ slug: 'animals-pets' }],
+        tags: ['cnidarian'],
+        queryKeyword: 'jellyfish',
+      }),
+      true
+    );
+
+    // Reject human/character/people candidates
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Realistic Human Woman',
+        categories: [{ slug: 'people' }],
+        tags: ['character', 'female'],
+        queryKeyword: 'animal',
+      }),
+      false
+    );
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Kaelen Warrior',
+        categories: [{ slug: 'characters-creatures' }],
+        tags: ['rpg', 'hero'],
+        queryKeyword: 'creature',
+      }),
+      false
+    );
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Perfect Cell Dragon Ball',
+        categories: [{ slug: 'characters-creatures' }],
+        tags: ['anime'],
+        queryKeyword: 'creature',
+      }),
+      false
+    );
+    assert.equal(
+      isAllowedAnimalOrCreatureSketchfabModel({
+        name: 'Human Skull Scan',
+        categories: [{ slug: 'science-technology' }],
+        tags: ['anatomy'],
+        queryKeyword: 'fossil',
+      }),
+      false
+    );
+
+    // Server search short-circuits human queries before hitting network
+    const blockedSearch = await searchSketchfabModels({ keyword: 'Homo sapiens' });
+    assert.equal(blockedSearch.keyword, 'blocked_human_query');
+    assert.deepEqual(blockedSearch.models, []);
+
+    // Client download & startup cache refuse human hints immediately
+    assert.equal(await fetchRandomSketchfabEvolutionModel({ keywordHint: 'Ser Humano' }), null);
+    assert.equal(await loadCachedSketchfabOnStartup('Hombre de Neandertal'), null);
+
+    // Cache selection ignores human records even if previously cached
+    const emptyBuf = new ArrayBuffer(256);
+    const mixedCache: CachedSketchfabZipRecord[] = [
+      {
+        uid: 'uid_human_99999999',
+        name: 'Cyberpunk Woman Character',
+        author: 'Person',
+        faceCount: 10000,
+        keyword: 'creature',
+        speciesHints: ['ser humano'],
+        zipBytes: emptyBuf,
+        sizeBytes: 1000,
+        cachedAt: 100,
+        lastUsedAt: 100,
+      },
+      {
+        uid: 'uid_octo_88888888',
+        name: 'Giant Pacific Octopus',
+        author: 'Bio',
+        faceCount: 9000,
+        keyword: 'octopus',
+        speciesHints: ['pulpo'],
+        zipBytes: emptyBuf,
+        sizeBytes: 1000,
+        cachedAt: 200,
+        lastUsedAt: 200,
+      },
+    ];
+    assert.equal(selectCachedCandidate(mixedCache, { keyword: 'creature' }), null);
+    assert.equal(selectCachedCandidate(mixedCache, { keyword: 'octopus' })?.uid, 'uid_octo_88888888');
+
+    // Evolution random species picker never selects humans or hominids
+    for (let i = 0; i < 100; i++) {
+      const picked = pickNextPreferredSpecies(undefined, false);
+      assert.equal(isAnimalOrCreatureSpecies(picked), true);
+      assert.notEqual(picked.category, 'human');
+      assert.notEqual(picked.bodyPlan, 'primate_hominid');
+    }
   });
 });

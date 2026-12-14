@@ -285,12 +285,23 @@ export class AutonomousCreatureMind {
 
   private actionMemoryBias: Float32Array = new Float32Array(ALL_ACTIONS.length);
   private sonarPhase = 0;
+  private waypointX = 0;
+  private waypointZ = 0;
+  private hasWaypoint = false;
+  private walkPauseRemaining = 0;
+  private rngState = 1337;
 
   constructor(seed = 1, initialGenome?: GenomeWeights) {
     this.id = seed;
     this.level = 1;
+    this.rngState = ((Math.abs(Math.floor(seed)) || 1) * 1664525 + 1013904223) >>> 0;
     this.genome = initialGenome || deriveGenomeWeights({});
     this.angle = ((seed * 1.618) % (Math.PI * 2));
+  }
+
+  private nextRand(): number {
+    this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
+    return this.rngState / 4294967296;
   }
 
   syncFromCreature(creature?: Pick<HomunculusCreature, 'dna' | 'levelProgress' | 'evolutionLevel'> | null, levelOverride?: number): void {
@@ -375,7 +386,7 @@ export class AutonomousCreatureMind {
     options?: { arenaLimit?: number; allowLocomotion?: boolean; isResting?: boolean }
   ): AutonomousMindSnapshot {
     const dt = clamp(deltaTime, 0.001, 0.1);
-    const arenaLimit = options?.arenaLimit ?? 2.55;
+    const arenaLimit = options?.arenaLimit ?? 3.5;
     const allowLocomotion = options?.allowLocomotion !== false;
 
     // 1. Metabolic energy cost + cellular regeneration
@@ -426,45 +437,76 @@ export class AutonomousCreatureMind {
       this.actionMemoryBias[i] *= Math.max(0, 1 - 0.015 * dt);
     }
 
-    // 4. Organic sinusoidal steering + directional intent
-    const speed =
-      bestAction === AutonomousAction.FLEE_FROM_THREAT
-        ? 1.45
-        : bestAction === AutonomousAction.FORAGE_ENERGY
-        ? 1.1
-        : bestAction === AutonomousAction.EXPLORE_CURIOUSLY
-        ? 0.72
-        : bestAction === AutonomousAction.REST_AND_REGENERATE
-        ? 0.14
-        : 0.58;
+    // 4. Movimiento calmado y ordenado hacia puntos aleatorios dentro del radio 3.5 con pausas de descanso y giro lerp
+    const safeLimit = Math.min(3.5, Math.max(0.5, arenaLimit));
+    let speed = 0;
 
     if (allowLocomotion) {
-      // Smooth organic sinusoidal wave heading
-      this.angle += Math.sin(timeElapsed * 1.2 + this.id) * 0.65 * dt;
-
       if (bestAction === AutonomousAction.FLEE_FROM_THREAT && (sensors.threatDirX || sensors.threatDirZ)) {
+        this.walkPauseRemaining = 0;
+        this.hasWaypoint = false;
+        speed = 0.28;
         const awayAngle = Math.atan2(-(sensors.threatDirZ ?? 0), -(sensors.threatDirX ?? 0));
-        this.angle = lerpAngle(this.angle, awayAngle, dt * 8.5);
+        this.angle = lerpAngle(this.angle, awayAngle, clamp(dt * 3.2, 0.02, 0.25));
       } else if (bestAction === AutonomousAction.FORAGE_ENERGY && (sensors.foodDirX || sensors.foodDirZ)) {
+        this.walkPauseRemaining = 0;
+        this.hasWaypoint = false;
+        speed = 0.24;
         const foodAngle = Math.atan2(sensors.foodDirZ ?? 0, sensors.foodDirX ?? 0);
-        this.angle = lerpAngle(this.angle, foodAngle, dt * 6.5);
-      } else if (bestAction === AutonomousAction.SOCIALIZE_OR_BOND && (sensors.allyDirX || sensors.allyDirZ)) {
+        this.angle = lerpAngle(this.angle, foodAngle, clamp(dt * 2.8, 0.02, 0.22));
+      } else if (bestAction === AutonomousAction.REST_AND_REGENERATE) {
+        speed = 0;
+      } else if (
+        bestAction === AutonomousAction.SOCIALIZE_OR_BOND &&
+        (sensors.allyDirX || sensors.allyDirZ) &&
+        sensors.nearestAllyDistance < 0.75
+      ) {
+        this.walkPauseRemaining = 0;
+        speed = 0.14;
         const allyAngle = Math.atan2(sensors.allyDirZ ?? 0, sensors.allyDirX ?? 0);
-        this.angle = lerpAngle(this.angle, allyAngle, dt * 2.4);
+        this.angle = lerpAngle(this.angle, allyAngle, clamp(dt * 1.4, 0.01, 0.12));
+      } else if (this.walkPauseRemaining > 0) {
+        this.walkPauseRemaining = Math.max(0, this.walkPauseRemaining - dt);
+        speed = 0;
+      } else {
+        if (!this.hasWaypoint) {
+          const wpRadius = safeLimit * (0.25 + this.nextRand() * 0.65);
+          const wpTheta = this.nextRand() * Math.PI * 2;
+          this.waypointX = Math.cos(wpTheta) * wpRadius;
+          this.waypointZ = Math.sin(wpTheta) * wpRadius;
+          this.hasWaypoint = true;
+        }
+
+        const dxWp = this.waypointX - this.posX;
+        const dzWp = this.waypointZ - this.posZ;
+        const distWp = Math.hypot(dxWp, dzWp);
+
+        if (distWp < 0.22) {
+          this.hasWaypoint = false;
+          this.walkPauseRemaining = 2.6 + this.nextRand() * 2.2;
+          speed = 0;
+        } else {
+          speed = 0.16;
+          const desiredAngle = Math.atan2(dzWp, dxWp);
+          this.angle = lerpAngle(this.angle, desiredAngle, clamp(dt * 1.4, 0.01, 0.12));
+        }
       }
 
-      this.posX += Math.cos(this.angle) * speed * dt;
-      this.posZ += Math.sin(this.angle) * speed * dt;
+      if (speed > 0) {
+        this.posX += Math.cos(this.angle) * speed * dt;
+        this.posZ += Math.sin(this.angle) * speed * dt;
+      }
 
-      // Soft circular arena containment & smooth boundary curve
+      // Contención circular suave dentro de safeLimit (máximo 3.5 unidades)
       const distFromCenter = Math.hypot(this.posX, this.posZ);
-      if (distFromCenter > arenaLimit) {
+      if (distFromCenter > safeLimit) {
         const nx = this.posX / distFromCenter;
         const nz = this.posZ / distFromCenter;
-        this.posX = nx * arenaLimit;
-        this.posZ = nz * arenaLimit;
+        this.posX = nx * safeLimit;
+        this.posZ = nz * safeLimit;
         const inwardAngle = Math.atan2(-nz, -nx);
-        this.angle = lerpAngle(this.angle, inwardAngle, clamp(dt * 5.5, 0.08, 0.35));
+        this.angle = lerpAngle(this.angle, inwardAngle, clamp(dt * 2.4, 0.02, 0.18));
+        this.hasWaypoint = false;
       }
     }
 

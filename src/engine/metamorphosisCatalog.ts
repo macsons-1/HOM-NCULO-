@@ -4,6 +4,7 @@ import type {
   LocomotionMode,
   SpeciesOriginCategory,
 } from '../types/homunculus';
+import { isHumanOrNonCreatureText } from '../utils/creatureDownloadFilter';
 
 export const DEFAULT_FORM_DURATION_MS = 4 * 60 * 60 * 1000; // 4 horas
 export const MIN_FORM_DURATION_MS = 60 * 60 * 1000; // 1 hora mínimo
@@ -183,14 +184,48 @@ export const EARTH_SPECIES_CATALOG: BioFormBlueprint[] = [
     category: 'extinct',
     bodyPlan: 'theropod_apex',
     locomotion: 'bipedal',
-    primaryHex: '#451a03',
-    secondaryHex: '#d97706',
-    accentHex: '#ef4444',
+    primaryHex: '#333D30',
+    secondaryHex: '#8A824A',
+    accentHex: '#B86F29',
     scaleFactor: 1.28,
     maxDurationMs: 60 * 60 * 1000,
-    biologicalNotes: 'Superterópodo de cráneo cinético macizo, visión binocular y huesos neumáticos arcosaurianos.',
+    biologicalNotes: 'Superterópodo con cuerpo verde oscuro, franja verde claro, vientre ocre, ojos y boca roja y garras negras.',
     traits: { fangs: 0.95, tailLength: 1.15, hornsOrCrest: 0.35 },
     skillId: 'bio_neumatizacion_arcosauriana',
+  },
+  {
+    id: 'apatosaurus_ajax',
+    commonName: 'Apatosaurus',
+    scientificName: 'Apatosaurus ajax',
+    era: 'Jurásico (152 Ma)',
+    category: 'extinct',
+    bodyPlan: 'sauropod_colossus',
+    locomotion: 'quadruped',
+    primaryHex: '#4A3C2C',
+    secondaryHex: '#6B563E',
+    accentHex: '#6B563E',
+    scaleFactor: 1.25,
+    maxDurationMs: 60 * 60 * 1000,
+    biologicalNotes: 'Saurópodo gigante de cuerpo marrón tierra con cuello muy largo, cola larga y patas gruesas.',
+    traits: { neckLength: 1.45, tailLength: 1.35, plateCount: 0 },
+    skillId: 'bio_saco_vertebral_sauropodo',
+  },
+  {
+    id: 'parasaurolophus_walkeri',
+    commonName: 'Parasaurolophus',
+    scientificName: 'Parasaurolophus walkeri',
+    era: 'Cretácico (76 Ma)',
+    category: 'extinct',
+    bodyPlan: 'theropod_apex',
+    locomotion: 'bipedal',
+    primaryHex: '#4B5940',
+    secondaryHex: '#7A997C',
+    accentHex: '#A82028',
+    scaleFactor: 1.15,
+    maxDurationMs: 60 * 60 * 1000,
+    biologicalNotes: 'Hadrosáurido con cuerpo verde oliva, lomo verde claro, vientre amarillo pálido y cresta trasera roja.',
+    traits: { hornsOrCrest: 0.95, tailLength: 1.1 },
+    skillId: 'bio_velamen_espinosaurio',
   },
   {
     id: 'velociraptor_mongoliensis',
@@ -200,12 +235,12 @@ export const EARTH_SPECIES_CATALOG: BioFormBlueprint[] = [
     category: 'extinct',
     bodyPlan: 'theropod_apex',
     locomotion: 'bipedal',
-    primaryHex: '#7c2d12',
-    secondaryHex: '#fb923c',
-    accentHex: '#38bdf8',
+    primaryHex: '#4A3026',
+    secondaryHex: '#6B4737',
+    accentHex: '#A82028',
     scaleFactor: 0.98,
     maxDurationMs: 60 * 60 * 1000,
-    biologicalNotes: 'Dromeosáurido emplumado ágil con garra falciforme hiperextensible y metabolismo endotérmico.',
+    biologicalNotes: 'Dromeosáurido ágil de cuerpo marrón caoba (#4A3026), garra falciforme negra hiperextensible y postura bípeda horizontal.',
     traits: { feathered: true, fangs: 0.65, wingSpan: 0.45, tailLength: 1.15 },
     skillId: 'bio_dactilia_falciforme',
   },
@@ -268,12 +303,12 @@ export const EARTH_SPECIES_CATALOG: BioFormBlueprint[] = [
     category: 'extinct',
     bodyPlan: 'armored_megafauna',
     locomotion: 'quadruped',
-    primaryHex: '#3f3f46',
-    secondaryHex: '#d4af37',
-    accentHex: '#38bdf8',
+    primaryHex: '#5C4327',
+    secondaryHex: '#786047',
+    accentHex: '#363542',
     scaleFactor: 1.18,
     maxDurationMs: 60 * 60 * 1000,
-    biologicalNotes: 'Ceratópsido con gola ósea occipital reforzada y tríada queratinizada de cuernos frontales.',
+    biologicalNotes: 'Ceratópsido de cuerpo marrón, cabeza y cuernos marrón claro y volante/gorguera púrpura oscuro.',
     traits: { hornsOrCrest: 1.0, armored: true, tailLength: 0.8 },
     skillId: 'bio_queratofragma_ceratopsido',
   },
@@ -285,12 +320,12 @@ export const EARTH_SPECIES_CATALOG: BioFormBlueprint[] = [
     category: 'extinct',
     bodyPlan: 'armored_megafauna',
     locomotion: 'quadruped',
-    primaryHex: '#064e3b',
-    secondaryHex: '#fbbf24',
-    accentHex: '#f87171',
+    primaryHex: '#5C4327',
+    secondaryHex: '#3D2C19',
+    accentHex: '#6B563E',
     scaleFactor: 1.16,
     maxDurationMs: 60 * 60 * 1000,
-    biologicalNotes: 'Tirofórico jurásico de placas dérmicas irrigadas y thagomizer caudal cuadrangular.',
+    biologicalNotes: 'Tirofórico jurásico con cuerpo marrón medio, patas marrón oscuro y placas dorsales marrón claro.',
     traits: { plateCount: 10, dorsalSail: 0.6, tailLength: 1.0, armored: true },
     skillId: 'bio_termoaletas_estegosaurianas',
   },
@@ -927,8 +962,10 @@ const KEYWORD_SYNONYMS: Array<{ patterns: string[]; speciesId: string }> = [
   { patterns: ['velociraptor', 'raptor', 'deinonychus'], speciesId: 'velociraptor_mongoliensis' },
   { patterns: ['therizino'], speciesId: 'therizinosaurus_cheloniformis' },
   { patterns: ['quetzal', 'pteranodon', 'pterosaurio', 'pterodactilo'], speciesId: 'quetzalcoatlus_northropi' },
+  { patterns: ['apatosaurus', 'apatosaurio', 'apatosauro', 'brontosaurus', 'brontosaurio'], speciesId: 'apatosaurus_ajax' },
+  { patterns: ['parasaurolophus', 'parasaurolofo', 'parasaur'], speciesId: 'parasaurolophus_walkeri' },
   { patterns: ['argentinosaurus', 'brachiosaurus', 'diplodocus', 'cuello largo', 'sauropodo', 'jirafa'], speciesId: 'argentinosaurus_huinculensis' },
-  { patterns: ['triceratops', 'toro', 'rinoceronte'], speciesId: 'triceratops_horridus' },
+  { patterns: ['triceratops', 'toro', 'rinoceronte', 'triceratopo'], speciesId: 'triceratops_horridus' },
   { patterns: ['stegosaurus', 'estegosaurio'], speciesId: 'stegosaurus_stenops' },
   { patterns: ['ankylosaurus', 'anquilosaurio', 'tortuga', 'armadillo'], speciesId: 'ankylosaurus_magniventris' },
   { patterns: ['gliptodonte', 'glyptodon'], speciesId: 'glyptodon_clavipes' },
@@ -1091,15 +1128,32 @@ export function resolveBioFormFromQuery(query: string): BioFormBlueprint {
   };
 }
 
+export function isAnimalOrCreatureSpecies(
+  species?: Pick<
+    BioFormBlueprint,
+    'id' | 'commonName' | 'scientificName' | 'category' | 'bodyPlan' | 'locomotion'
+  > | null
+): boolean {
+  if (!species) return false;
+  if (species.category === 'human') return false;
+  if (species.bodyPlan === 'primate_hominid' || species.locomotion === 'humanoid') return false;
+  if (isHumanOrNonCreatureText(`${species.id} ${species.commonName} ${species.scientificName}`)) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Selects the next organism form prioritizing extinct Earth species (~80%),
- * while also cycling living animals and Homo sapiens, never repeating the previous ID.
+ * Selects the next organism form prioritizing extinct Earth animals/creatures (~82%),
+ * while strictly excluding humans and humanoid hominids.
  */
 export function pickNextPreferredSpecies(
   excludeFormId?: string,
   preferExtinct = true
 ): BioFormBlueprint {
-  const candidates = EARTH_SPECIES_CATALOG.filter((s) => s.id !== excludeFormId);
+  const candidates = EARTH_SPECIES_CATALOG.filter(
+    (s) => s.id !== excludeFormId && isAnimalOrCreatureSpecies(s)
+  );
   const extinctPool = candidates.filter((s) => s.category === 'extinct');
 
   if (preferExtinct && extinctPool.length > 0 && Math.random() < 0.82) {

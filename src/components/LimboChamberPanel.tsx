@@ -456,7 +456,7 @@ export function LimboChamberPanel({
                   />
                 </div>
                 <p className="text-[11px] text-zinc-500">
-                  Impermanencia genética activa: cada organismo dura entre 45s y 95s antes de mutar automáticamente (priorizando especies extintas).
+                  Impermanencia genética activa: cada organismo se mantiene bloqueado 5 minutos (300s) antes de mutar automáticamente (solo animales y criaturas).
                 </p>
               </div>
             )}

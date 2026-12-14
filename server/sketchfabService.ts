@@ -1,13 +1,28 @@
 import { URL } from 'node:url';
+import {
+  isAllowedAnimalOrCreatureSketchfabModel,
+  isHumanOrNonCreatureText,
+} from '../src/utils/creatureDownloadFilter.ts';
 
 export const SKETCHFAB_DEFAULT_KEYWORDS = [
   'opabinia',
   'jellyfish',
   'trilobite',
-  'cell',
   'microorganism',
   'crustacean',
+  'octopus',
+  'shark',
+  'dinosaur',
+  'creature',
+  'animal',
 ] as const;
+
+export class SketchfabBlockedModelError extends Error {
+  constructor(message = 'Solo se permiten descargas 3D de animales y criaturas; los modelos humanos están bloqueados.') {
+    super(message);
+    this.name = 'SketchfabBlockedModelError';
+  }
+}
 
 const SKETCHFAB_API_BASE = 'https://api.sketchfab.com/v3';
 const MAX_ALLOWED_ARCHIVE_BYTES = 32 * 1024 * 1024; // 32 MB cap for mobile GPU/memory safety
@@ -23,6 +38,8 @@ export interface SketchfabModelCandidate {
   author: string;
   license: string;
   gltfSizeBytes: number | null;
+  categories?: string[];
+  tags?: string[];
 }
 
 const ALLOWED_ARCHIVE_HOST_SUFFIXES = [
@@ -80,7 +97,10 @@ export function sanitizeSketchfabKeyword(raw: unknown): string {
     .replace(/\s+/g, ' ')
     .slice(0, 48)
     .trim();
-  return cleaned || SKETCHFAB_DEFAULT_KEYWORDS[0];
+  if (!cleaned || isHumanOrNonCreatureText(cleaned)) {
+    return SKETCHFAB_DEFAULT_KEYWORDS[0];
+  }
+  return cleaned;
 }
 
 export function isAllowedSketchfabArchiveUrl(rawUrl: string): boolean {
@@ -106,8 +126,11 @@ export function getConfiguredSketchfabToken(): string | null {
 interface RawSketchfabResult {
   uid?: unknown;
   name?: unknown;
+  description?: unknown;
   faceCount?: unknown;
   vertexCount?: unknown;
+  categories?: Array<{ name?: unknown; slug?: unknown }> | unknown;
+  tags?: Array<{ name?: unknown; slug?: unknown }> | unknown;
   user?: { displayName?: unknown; username?: unknown } | null;
   license?: { label?: unknown; slug?: unknown } | null;
   archives?: {
@@ -115,11 +138,31 @@ interface RawSketchfabResult {
   } | null;
 }
 
+function extractSlugOrNameList(items: unknown, limit = 10): string[] {
+  if (!Array.isArray(items)) return [];
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      out.push(item.slice(0, 40));
+    } else if (item && typeof item === 'object') {
+      const obj = item as { slug?: unknown; name?: unknown };
+      if (typeof obj.slug === 'string') out.push(obj.slug.slice(0, 40));
+      else if (typeof obj.name === 'string') out.push(obj.name.slice(0, 40));
+    }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export async function searchSketchfabModels(options: {
   keyword?: string;
   maxFaces?: number;
   count?: number;
 }): Promise<{ keyword: string; models: SketchfabModelCandidate[] }> {
+  if (typeof options.keyword === 'string' && isHumanOrNonCreatureText(options.keyword)) {
+    return { keyword: 'blocked_human_query', models: [] };
+  }
+
   const keyword = sanitizeSketchfabKeyword(options.keyword);
   const maxFaces = Math.min(80000, Math.max(2500, Number(options.maxFaces || 42000)));
   const count = Math.min(24, Math.max(4, Number(options.count || 18)));
@@ -157,6 +200,18 @@ export async function searchSketchfabModels(options: {
   const models: SketchfabModelCandidate[] = [];
   for (const item of rawResults) {
     if (!isValidSketchfabUid(item.uid)) continue;
+    if (
+      !isAllowedAnimalOrCreatureSketchfabModel({
+        name: item.name,
+        description: item.description,
+        tags: item.tags,
+        categories: item.categories,
+        queryKeyword: keyword,
+      })
+    ) {
+      continue;
+    }
+
     const faceCount = Number(item.faceCount || 0);
     const vertexCount = Number(item.vertexCount || 0);
     const gltfSizeRaw = item.archives?.gltf?.size;
@@ -183,6 +238,8 @@ export async function searchSketchfabModels(options: {
             ? item.license.slug.slice(0, 40)
             : 'CC',
       gltfSizeBytes,
+      categories: extractSlugOrNameList(item.categories, 6),
+      tags: extractSlugOrNameList(item.tags, 10),
     });
   }
 
@@ -232,6 +289,30 @@ export async function fetchSketchfabGltfZipBuffer(uid: string): Promise<{
   const token = getConfiguredSketchfabToken();
   if (!token) {
     throw new Error('SKETCHFAB_API_TOKEN no está configurado en el servidor.');
+  }
+
+  // Enforce animal & creature rule on model metadata before downloading archive
+  const metaRes = await fetch(`${SKETCHFAB_API_BASE}/models/${uid.trim()}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Token ${token}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(DOWNLOAD_INFO_TIMEOUT_MS),
+  });
+  if (!metaRes.ok) {
+    throw new Error(`No se pudo verificar el modelo Sketchfab (${metaRes.status}).`);
+  }
+  const meta = (await metaRes.json()) as RawSketchfabResult;
+  if (
+    !isAllowedAnimalOrCreatureSketchfabModel({
+      name: meta.name,
+      description: meta.description,
+      tags: meta.tags,
+      categories: meta.categories,
+    })
+  ) {
+    throw new SketchfabBlockedModelError();
   }
 
   const infoRes = await fetch(`${SKETCHFAB_API_BASE}/models/${uid.trim()}/download`, {

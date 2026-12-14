@@ -356,17 +356,46 @@ export default function App() {
         unsyncedSecondsRef.current = 0;
         setLocalSessionOffsetSec(0);
 
-        if (ws.creature) {
+        let activeCreature = ws.creature;
+        if (activeCreature) {
+          let alreadyPinnedRaptor = false;
+          try {
+            alreadyPinnedRaptor = localStorage.getItem('homunculus_pinned_velociraptor_v1') === '1';
+          } catch {
+            alreadyPinnedRaptor = false;
+          }
+          if (!alreadyPinnedRaptor) {
+            const raptorForm = findSpeciesById('velociraptor_mongoliensis');
+            if (raptorForm && activeCreature.activeFormId !== raptorForm.id) {
+              activeCreature = await adoptBioFormRecord(
+                activeSession.uid,
+                activeCreature,
+                raptorForm,
+                raptorForm.skillId,
+                Date.now(),
+                true
+              );
+              setCreature(activeCreature);
+            }
+            try {
+              localStorage.setItem('homunculus_pinned_velociraptor_v1', '1');
+            } catch {
+              // Ignore private mode storage errors
+            }
+          }
+        }
+
+        if (activeCreature) {
           const nowMs = Date.now();
-          await executeMetabolicCycleIfDue(activeSession.uid, ws.creature, nowMs);
-          const cycle = evaluateCircadianCycle(ws.creature, nowMs);
+          await executeMetabolicCycleIfDue(activeSession.uid, activeCreature, nowMs);
+          const cycle = evaluateCircadianCycle(activeCreature, nowMs);
           if (
             !cycle.isResting &&
             ws.supervisorTasks.filter((t) => t.status === 'pending').length === 0
           ) {
             void runSupervisorAuditFor(
               activeSession.uid,
-              ws.creature,
+              activeCreature,
               ws.worldNodes.length,
               ws.offspring.length,
               ws.supervisorTasks

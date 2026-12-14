@@ -637,7 +637,7 @@ export async function createHomunculusSeed(
     initialExpectations?.customIntent,
     nowMs
   );
-  const skills = ['resonancia_germinal', 'fagocitosis_basica'];
+  const skills = ['resonancia_germinal', 'fagocitosis_basica', 'bio_dactilia_falciforme'];
 
   const creature: HomunculusCreature = {
     id: PRIMARY_CREATURE_ID,
@@ -671,6 +671,13 @@ export async function createHomunculusSeed(
     metabolicCycle: createInitialMetabolicCycle(nowMs),
     dominantEssence: 'Curiosidad · Apertura',
     dna,
+    activeFormId: 'velociraptor_mongoliensis',
+    activeFormName: 'Velociraptor',
+    activeFormEra: 'Cretácico (75 Ma)',
+    activeFormCategory: 'extinct',
+    activeFormBodyPlan: 'theropod_apex',
+    activeFormExpiresAt: nowMs + 300_000,
+    formMutationCount: 1,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -1141,8 +1148,9 @@ export async function adoptBioFormRecord(
   const cleanEra = (form.era || 'Registro Terrestre').slice(0, 80);
   const safeCategory: BioFormBlueprint['category'] =
     form.category === 'extant' || form.category === 'human' ? form.category : 'extinct';
-  const safeBodyPlan = ALLOWED_BODY_PLANS.has(form.bodyPlan) ? form.bodyPlan : 'homunculus_base';
-  const durationMs = sanitizeSafeInt(form.maxDurationMs, 65_000, 30_000, 120_000);
+  const safeBodyPlan =
+    form.bodyPlan && ALLOWED_BODY_PLANS.has(form.bodyPlan) ? form.bodyPlan : undefined;
+  const durationMs = 300_000; // 5 minutos fijos exactos (300 segundos)
   const existingSkills = sanitizeSkillList(creature.skills, 400);
   const skillToAdd = (unlockSkillId || form.skillId || '').trim().slice(0, 120);
   const nextSkills = skillToAdd ? sanitizeSkillList([...existingSkills, skillToAdd], 400) : existingSkills;

@@ -124,19 +124,18 @@ export function computeEffectiveBloomConfig(
   baseStrength: number,
   hasExternalModel: boolean
 ): { strength: number; threshold: number; radius: number } {
+  const reducedBase = baseStrength * 0.5;
   if (!hasExternalModel) {
     return {
-      strength: baseStrength,
-      threshold: 0.78,
-      radius: 0.52,
+      strength: reducedBase,
+      threshold: 0.82,
+      radius: 0.45,
     };
   }
-  // Reduce bloom noticeably when a Sketchfab/GLTF biological model is loaded
-  // so anatomy, textures, and silhouette remain sharp with subtle bioluminescence.
   return {
-    strength: Math.min(0.15, Math.max(0.05, baseStrength * 0.28)),
-    threshold: 0.88,
-    radius: 0.34,
+    strength: Math.min(0.1, Math.max(0.03, reducedBase * 0.25)),
+    threshold: 0.92,
+    radius: 0.28,
   };
 }
 
@@ -177,13 +176,25 @@ export function collectAndNormalizeLoadedModel(
   const box = new THREE.Box3().setFromObject(model);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
-  const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-  const normalizedScale = targetSize / maxDim;
+
+  if (!Number.isFinite(size.x) || !Number.isFinite(size.y) || !Number.isFinite(size.z) || size.y < 0.001) {
+    model.scale.set(1, 1, 1);
+    box.setFromObject(model);
+    box.getSize(size);
+  }
+
+  const targetHeight = 1.6;
+  const heightDim = Math.max(size.y, 0.001);
+  const normalizedScale = targetHeight / heightDim;
 
   model.position.sub(center);
-  model.scale.multiplyScalar(normalizedScale);
-  model.position.multiplyScalar(normalizedScale);
-  model.position.y += verticalOffset;
+  if (Number.isFinite(normalizedScale) && normalizedScale > 0) {
+    model.scale.multiplyScalar(normalizedScale);
+    model.position.multiplyScalar(normalizedScale);
+  }
+
+  box.setFromObject(model);
+  model.position.y += (0.2 - box.min.y);
 
   for (const mesh of storedMeshes) {
     if (!mesh.userData.__baseScale) {

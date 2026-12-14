@@ -321,20 +321,20 @@ export function buildRealistHomunculusRig(
     map: irisTex,
     emissive: new THREE.Color(initial.accentGlowColor),
     emissiveMap: irisTex,
-    emissiveIntensity: 0.72,
-    roughness: 0.22,
-    metalness: 0.12,
+    emissiveIntensity: 0.08,
+    roughness: 0.45,
+    metalness: 0.05,
   });
 
   const corneaMaterial = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#eef8ff'),
-    roughness: 0.04,
+    color: new THREE.Color('#d8ecf8'),
+    roughness: 0.1,
     metalness: 0.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    ior: 1.44,
+    clearcoat: 0.5,
+    clearcoatRoughness: 0.1,
+    ior: 1.33,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.25,
     depthWrite: false,
   });
 
@@ -345,18 +345,18 @@ export function buildRealistHomunculusRig(
   const heartMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color(initial.secondaryColor || '#ff5e7a'),
     emissive: new THREE.Color(initial.accentGlowColor),
-    emissiveIntensity: 1.25,
-    roughness: 0.24,
+    emissiveIntensity: 0.2,
+    roughness: 0.4,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.85,
   });
 
   const tipGlowMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#ffffff'),
     emissive: new THREE.Color(initial.accentGlowColor),
-    emissiveIntensity: 1.45,
-    roughness: 0.16,
-    metalness: 0.2,
+    emissiveIntensity: 0.25,
+    roughness: 0.4,
+    metalness: 0.1,
   });
 
   extraMaterials.push(irisMaterial, corneaMaterial, pupilMaterial, heartMaterial, tipGlowMaterial);
@@ -648,9 +648,9 @@ export function buildRealistHomunculusRig(
     const dub = Math.pow(Math.max(0, Math.sin(beatPhase - 0.72)), 8) * 0.65;
     const heartPulse = Math.min(1.5, (lub + dub) * (0.8 + feedPulse * 0.45));
 
-    heartMesh.scale.setScalar(1 + heartPulse * 0.26 + feedPulse * 0.15);
-    heartMaterial.emissiveIntensity = 0.8 + heartPulse * 1.3 + feedPulse * 1.45;
-    tipGlowMaterial.emissiveIntensity = 0.95 + heartPulse * 0.8 + feedPulse * 1.1;
+    heartMesh.scale.setScalar(1 + heartPulse * 0.2 + feedPulse * 0.12);
+    heartMaterial.emissiveIntensity = 0.22 + heartPulse * 0.28 + feedPulse * 0.35;
+    tipGlowMaterial.emissiveIntensity = 0.25 + heartPulse * 0.2 + feedPulse * 0.3;
 
     // 2. Respiración alveolar asimétrica
     const breathFreq =
@@ -691,7 +691,7 @@ export function buildRealistHomunculusRig(
       artisticStyle: state.artisticStyle,
     });
 
-    irisMaterial.emissiveIntensity = 0.55 + speakFactor * 0.65 + feedPulse * 0.55 + heartPulse * 0.25;
+    irisMaterial.emissiveIntensity = 0.22 + speakFactor * 0.2 + feedPulse * 0.18 + heartPulse * 0.08;
 
     // 3. Proporciones suaves según arquetipo biológico
     let targetZ = 1.15;

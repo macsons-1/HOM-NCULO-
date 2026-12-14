@@ -1,3 +1,5 @@
+import { isAllowedAnimalOrCreatureSketchfabModel } from '../utils/creatureDownloadFilter';
+
 export interface CachedSketchfabZipRecord {
   uid: string;
   name: string;
@@ -113,10 +115,16 @@ export function selectCachedCandidate(
     excludeUids?: string[];
   }
 ): CachedSketchfabZipRecord | null {
-  if (records.length === 0) return null;
+  const allowedRecords = records.filter((r) =>
+    isAllowedAnimalOrCreatureSketchfabModel({
+      name: r.name,
+      queryKeyword: r.keyword,
+    })
+  );
+  if (allowedRecords.length === 0) return null;
 
   if (options.uid) {
-    const exactUid = records.find((r) => r.uid === options.uid);
+    const exactUid = allowedRecords.find((r) => r.uid === options.uid);
     if (exactUid) return exactUid;
   }
 
@@ -124,7 +132,7 @@ export function selectCachedCandidate(
   const normHint = normalizeHint(options.speciesHint);
   const normKw = normalizeHint(options.keyword);
 
-  let matches = records.filter((r) => {
+  let matches = allowedRecords.filter((r) => {
     const hintMatch =
       normHint.length > 0 &&
       Array.isArray(r.speciesHints) &&
@@ -203,6 +211,15 @@ export async function saveSketchfabZipToCache(entry: {
   speciesHint?: string;
   zipBytes: ArrayBuffer;
 }): Promise<void> {
+  if (
+    !isAllowedAnimalOrCreatureSketchfabModel({
+      name: entry.name,
+      queryKeyword: entry.keyword,
+    })
+  ) {
+    return;
+  }
+
   const db = await openSketchfabCacheDb();
   if (!db) return;
 
@@ -274,7 +291,13 @@ export async function findCachedSketchfabForReopen(
   const db = await openSketchfabCacheDb();
   if (!db) return null;
 
-  const records = await getAllCachedRecordsFromDb(db);
+  const allRecords = await getAllCachedRecordsFromDb(db);
+  const records = allRecords.filter((r) =>
+    isAllowedAnimalOrCreatureSketchfabModel({
+      name: r.name,
+      queryKeyword: r.keyword,
+    })
+  );
   if (records.length === 0) return null;
 
   const lastUid = getLastActiveSketchfabUid();
@@ -298,7 +321,7 @@ export async function findCachedSketchfabForReopen(
     return updated;
   }
 
-  // Fallback to most recently used discovered organism
+  // Fallback to most recently used discovered animal/creature organism
   const sortedNewestFirst = [...records].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   const latest = sortedNewestFirst[0] ?? null;
   if (latest) {

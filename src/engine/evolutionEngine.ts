@@ -275,6 +275,7 @@ export {
   MAX_FORM_DURATION_MS,
   MIN_FORM_DURATION_MS,
   findSpeciesById,
+  isAnimalOrCreatureSpecies,
   pickNextPreferredSpecies,
   resolveBioFormFromQuery,
   type AncestralBiologySkillDef,

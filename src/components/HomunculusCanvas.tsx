@@ -32,6 +32,7 @@ import {
   type CreatureArchetype,
   type Homunculus3DState,
 } from './HomunculusMaster3D';
+import { isDinosaurSpecies } from '../three/dinosaurProceduralBuilder';
 import type { LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
 import {
   AutonomousCreatureMind,
@@ -146,7 +147,10 @@ const CanvasVignetteShader = {
 };
 
 export function HomunculusCanvas(props: HomunculusCanvasProps) {
-  if (props.renderMode === 'arena' || props.customGlbUrl || props.sketchfabModel) {
+  const isDino = Boolean(
+    isDinosaurSpecies(props.bioForm?.id || props.bioForm?.commonName)
+  );
+  if (props.renderMode === 'arena' || props.customGlbUrl || props.sketchfabModel || isDino) {
     const visual = buildCreatureVisualState({
       morphology: props.morphology,
       stage: props.stage,
@@ -179,10 +183,13 @@ export function HomunculusCanvas(props: HomunculusCanvasProps) {
       customGlbUrl: props.customGlbUrl || undefined,
       sketchfabModel: props.sketchfabModel || null,
       mutationTier: props.mutationTier,
+      bioFormId: props.bioForm?.id,
+      bioFormName: props.bioForm?.commonName,
     };
     return (
       <HomunculusMaster3D
         state={masterState}
+        bioForm={props.bioForm}
         feedSignal={props.digestedCount ?? 0}
         ecosystem={props.ecosystem}
         traits={props.traits}

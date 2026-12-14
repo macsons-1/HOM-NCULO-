@@ -16,7 +16,7 @@ import {
   SpatialReconstructionShader,
 } from '../graphics/NeuralGraphicsCore';
 import type { ArtisticStyleMode, GraphicsQualityConfig } from '../graphics/GraphicsProfileManager';
-import type { LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
+import { SafeTextureLoader, type LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
 import {
   applyMutationToStoredMeshes,
   attachOrganicGpuDeformation,
@@ -34,6 +34,12 @@ import {
   type CreatureVisualState,
 } from '../three/realistCreatureRig';
 import {
+  buildDinosaurProceduralRig,
+  isDinosaurSpecies,
+  type DinosaurSpeciesType,
+  type ProceduralDinosaurRig,
+} from '../three/dinosaurProceduralBuilder';
+import {
   buildWorldEnvironmentRig,
   disposeWorldEnvironmentRig,
   type WorldEnvironmentRig,
@@ -46,6 +52,7 @@ import {
   type AutonomousMindSnapshot,
 } from '../engine/autonomousMindEngine';
 import type {
+  BioFormBlueprint,
   DefenseSystemEntry,
   EcosystemSupervisorState,
   IdentityTraits,
@@ -89,10 +96,13 @@ export interface Homunculus3DState {
   customGlbUrl?: string;
   sketchfabModel?: LoadedSketchfabEvolutionModel | null;
   mutationTier?: number;
+  bioFormId?: string;
+  bioFormName?: string;
 }
 
 export interface HomunculusMaster3DProps {
   state: Homunculus3DState;
+  bioForm?: BioFormBlueprint | null;
   feedSignal?: number;
   ecosystem?: EcosystemSupervisorState;
   traits?: IdentityTraits;
@@ -118,7 +128,7 @@ const _groundHit = new THREE.Vector3();
 const _toTarget = new THREE.Vector3();
 const _step = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
-const _presetTargetPos = new THREE.Vector3(0, 1.85, 5.2);
+const _presetTargetPos = new THREE.Vector3(0, 4.5, 11);
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _targetQuat = new THREE.Quaternion();
 const _creatureRotQuat = new THREE.Quaternion();
@@ -148,10 +158,10 @@ function createArenaContactShadow(): THREE.CanvasTexture {
   c.height = 128;
   const ctx = c.getContext('2d');
   if (ctx) {
-    const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
-    grad.addColorStop(0.35, 'rgba(0, 0, 0, 0.42)');
-    grad.addColorStop(0.7, 'rgba(0, 0, 0, 0.16)');
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(8, 6, 4, 0.88)');
+    grad.addColorStop(0.32, 'rgba(10, 8, 5, 0.62)');
+    grad.addColorStop(0.68, 'rgba(10, 8, 5, 0.24)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 128, 128);
@@ -159,6 +169,128 @@ function createArenaContactShadow(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function sampleEarthReliefHeight(x: number, z: number): number {
+  const r = Math.hypot(x, z);
+  const micro =
+    Math.sin(x * 1.45 + 0.4) * Math.cos(z * 1.35 - 0.3) * 0.004 +
+    Math.sin((x + z) * 2.9) * 0.0025;
+  if (r <= 3.7) {
+    return 0.194 + micro;
+  }
+  const t = Math.min(1, (r - 3.7) / 8.5);
+  const smooth = t * t * (3 - 2 * t);
+  const ridge =
+    Math.sin(x * 0.48 + 0.7) * Math.cos(z * 0.44 - 0.5) * 0.34 +
+    Math.sin(x * 0.95 - z * 0.85) * 0.16 +
+    Math.cos(r * 0.62) * 0.14;
+  const bank = Math.max(-0.08, ridge + 0.22) * smooth;
+  return 0.194 + micro * (1 - smooth * 0.5) + bank;
+}
+
+function buildOrganicEarthTerrainGeo(size = 32, segs = 72): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vz = pos.getZ(i);
+    pos.setY(i, sampleEarthReliefHeight(vx, vz));
+  }
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createOrganicEarthTextures(maxAniso: number): {
+  colorMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const colorCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  colorCanvas.width = colorCanvas.height = size;
+  roughCanvas.width = roughCanvas.height = size;
+  bumpCanvas.width = bumpCanvas.height = size;
+
+  const cCtx = colorCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+  const bCtx = bumpCanvas.getContext('2d');
+
+  let seed = 42071;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  if (cCtx && rCtx && bCtx) {
+    cCtx.fillStyle = '#362a1f';
+    cCtx.fillRect(0, 0, size, size);
+    rCtx.fillStyle = 'rgb(225,225,225)';
+    rCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = 'rgb(128,128,128)';
+    bCtx.fillRect(0, 0, size, size);
+
+    // Manchas orgánicas de tierra húmeda, arcilla y musgo sutil
+    for (let i = 0; i < 420; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rad = 6 + rand() * 34;
+      const pick = rand();
+      if (pick < 0.42) {
+        cCtx.fillStyle = 'rgba(42, 33, 24, 0.34)';
+      } else if (pick < 0.78) {
+        cCtx.fillStyle = 'rgba(69, 54, 38, 0.28)';
+      } else {
+        cCtx.fillStyle = 'rgba(49, 61, 37, 0.22)';
+      }
+      cCtx.beginPath();
+      cCtx.arc(x, y, rad, 0, Math.PI * 2);
+      cCtx.fill();
+
+      const rVal = Math.floor(195 + rand() * 55);
+      rCtx.fillStyle = `rgba(${rVal},${rVal},${rVal},0.38)`;
+      rCtx.beginPath();
+      rCtx.arc(x, y, rad * 0.9, 0, Math.PI * 2);
+      rCtx.fill();
+
+      const bVal = Math.floor(90 + rand() * 76);
+      bCtx.fillStyle = `rgba(${bVal},${bVal},${bVal},0.35)`;
+      bCtx.beginPath();
+      bCtx.arc(x, y, rad * 0.75, 0, Math.PI * 2);
+      bCtx.fill();
+    }
+
+    // Grano rugoso, gravilla y grietas naturales
+    for (let i = 0; i < 2400; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 0.8 + rand() * 2.6;
+      const bright = rand() > 0.45;
+      cCtx.fillStyle = bright ? 'rgba(92, 76, 58, 0.42)' : 'rgba(24, 18, 13, 0.48)';
+      cCtx.fillRect(x, y, r, r);
+
+      const bG = bright ? 190 : 75;
+      bCtx.fillStyle = `rgba(${bG},${bG},${bG},0.48)`;
+      bCtx.fillRect(x, y, r, r);
+    }
+  }
+
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+
+  for (const tex of [colorMap, roughnessMap, bumpMap]) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(5, 5);
+    tex.anisotropy = Math.max(1, maxAniso);
+  }
+
+  return { colorMap, roughnessMap, bumpMap };
 }
 
 function createSoftSporeSpriteTexture(): THREE.CanvasTexture {
@@ -304,6 +436,7 @@ function disposeObjectSubtree(obj: THREE.Object3D): void {
 
 export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   state,
+  bioForm,
   feedSignal = 0,
   ecosystem,
   traits,
@@ -324,6 +457,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<Homunculus3DState>(state);
+  const bioFormRef = useRef<BioFormBlueprint | null | undefined>(bioForm);
+  bioFormRef.current = bioForm;
   const ecosystemRef = useRef<EcosystemSupervisorState | undefined>(ecosystem);
   const traitsRef = useRef<IdentityTraits | undefined>(traits);
   const offspringRef = useRef<OffspringEntity[]>(offspring);
@@ -343,6 +478,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   const organicGpuUniformsRef = useRef(createOrganicGpuUniforms());
   const spawnFoodOrbRef = useRef<(() => void) | null>(null);
   const mindRef = useRef<AutonomousCreatureMind>(new AutonomousCreatureMind(state.seed));
+  const presetMovePendingRef = useRef<boolean>(false);
+  const prevCameraPresetRef = useRef<string>(cameraPreset);
   const [glbError, setGlbError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [directorWorldSig, setDirectorWorldSig] = useState(() => {
@@ -383,15 +520,19 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
   useEffect(() => {
     if (cameraPreset === 'front') {
-      _presetTargetPos.set(0, 1.85, 7.2);
+      _presetTargetPos.set(0, 4.5, 11);
     } else if (cameraPreset === 'orbit') {
-      _presetTargetPos.set(4.2, 2.1, 6.5);
+      _presetTargetPos.set(5.2, 3.2, 8.2);
     } else if (cameraPreset === 'top') {
-      _presetTargetPos.set(0.1, 7.2, 3.2);
+      _presetTargetPos.set(0.1, 9.2, 4.2);
     } else if (cameraPreset === 'close') {
-      _presetTargetPos.set(0, 1.15, 4.2);
+      _presetTargetPos.set(0, 1.8, 5.5);
     } else if (cameraPreset === 'world') {
-      _presetTargetPos.set(0, 4.2, 10.5);
+      _presetTargetPos.set(0, 6.0, 14.5);
+    }
+    if (prevCameraPresetRef.current !== cameraPreset) {
+      prevCameraPresetRef.current = cameraPreset;
+      presetMovePendingRef.current = true;
     }
   }, [cameraPreset]);
 
@@ -471,20 +612,21 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
-    camera.position.set(0, 2.6, 7.8);
-    camera.lookAt(0, 0.35, 0);
+    camera.position.set(0, 4.5, 11);
+    camera.lookAt(0, 1, 0);
 
     const controls = new OrbitControls(camera, canvasEl);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.enablePan = false;
-    controls.minDistance = 2.4;
-    controls.maxDistance = 16.0;
+    controls.minDistance = 5;
+    controls.maxDistance = 22;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(0, 0.35, 0);
+    controls.target.set(0, 1, 0);
     let isOrbitDragging = false;
     controls.addEventListener('start', () => {
       isOrbitDragging = true;
+      presetMovePendingRef.current = false;
     });
     controls.addEventListener('end', () => {
       isOrbitDragging = false;
@@ -500,8 +642,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     const shadowSize = Math.min(initialCfg.shadowMapSize, isMobile ? 1024 : 2048);
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 22;
-    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.camera.far = 24;
+    keyLight.shadow.camera.left = -7.5;
+    keyLight.shadow.camera.right = 7.5;
+    keyLight.shadow.camera.top = 7.5;
+    keyLight.shadow.camera.bottom = -7.5;
+    keyLight.shadow.camera.updateProjectionMatrix();
+    keyLight.shadow.bias = -0.0003;
+    keyLight.shadow.normalBias = 0.025;
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight('#60a5fa', 1.3);
@@ -514,13 +662,13 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       RectAreaLightUniformsLib.init();
       keySoftbox = new THREE.RectAreaLight('#fff2de', 3.4, 5.4, 3.2);
       keySoftbox.position.set(2.9, 4.6, 3.5);
-      keySoftbox.lookAt(0, 0.35, 0);
+      keySoftbox.lookAt(0, 0.85, 0);
       keySoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(keySoftbox);
 
       rimSoftbox = new THREE.RectAreaLight('#38bdf8', 2.4, 4.6, 2.8);
       rimSoftbox.position.set(-3.9, 2.5, -3.3);
-      rimSoftbox.lookAt(0, 0.25, 0);
+      rimSoftbox.lookAt(0, 0.75, 0);
       rimSoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(rimSoftbox);
     }
@@ -533,54 +681,111 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       color: '#cce3ff',
       alphaMap: beamTex,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.02,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     const volumetricBeam = new THREE.Mesh(beamGeo, beamMat);
-    volumetricBeam.position.set(1.5, -1.25, 1.2);
+    volumetricBeam.position.set(1.5, 0.19, 1.2);
     volumetricBeam.rotation.z = 0.14;
     volumetricBeam.rotation.x = -0.12;
     scene.add(volumetricBeam);
 
-    // Arena circular biológica, anillo de energía y sombra de contacto
-    const floorGeo = new THREE.CircleGeometry(13.5, 64);
+    // Suelo orgánico con relieve, textura rugosa de tierra firme y piedras perimetrales
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), initialCfg.maxAnisotropy);
+    const earthTextures = createOrganicEarthTextures(maxAniso);
+    const floorGeo = buildOrganicEarthTerrainGeo(32, isMobile ? 48 : 72);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: '#0d1017',
-      roughness: 0.68,
-      metalness: 0.22,
+      color: '#9e8870',
+      map: earthTextures.colorMap,
+      roughnessMap: earthTextures.roughnessMap,
+      bumpMap: earthTextures.bumpMap,
+      bumpScale: 0.075,
+      roughness: 0.92,
+      metalness: 0.04,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -1.29;
+    floor.position.y = 0;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const ringGeo = new THREE.RingGeometry(3.38, 3.48, 64);
+    // Piedras y guijarros orgánicos alrededor del perímetro caminable
+    const pebbleCount = isMobile ? 28 : 48;
+    const pebbleGeo = new THREE.DodecahedronGeometry(0.14, 0);
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      color: '#4e4338',
+      roughness: 0.88,
+      metalness: 0.06,
+    });
+    const pebbleInstanced = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleCount);
+    pebbleInstanced.castShadow = true;
+    pebbleInstanced.receiveShadow = true;
+    {
+      const _pm = new THREE.Matrix4();
+      const _pp = new THREE.Vector3();
+      const _pq = new THREE.Quaternion();
+      const _ps = new THREE.Vector3();
+      const _pe = new THREE.Euler();
+      let pSeed = 9137;
+      const pRand = () => {
+        pSeed = (pSeed * 1664525 + 1013904223) >>> 0;
+        return pSeed / 4294967296;
+      };
+      for (let i = 0; i < pebbleCount; i++) {
+        const ang = (i / pebbleCount) * Math.PI * 2 + (pRand() - 0.5) * 0.25;
+        const rad = 3.95 + pRand() * 6.2;
+        const px = Math.cos(ang) * rad;
+        const pz = Math.sin(ang) * rad;
+        const py = sampleEarthReliefHeight(px, pz) + 0.03;
+        _pp.set(px, py, pz);
+        _pe.set(pRand() * 0.8, pRand() * Math.PI * 2, pRand() * 0.8);
+        _pq.setFromEuler(_pe);
+        const sXZ = 0.65 + pRand() * 1.45;
+        const sY = 0.42 + pRand() * 0.65;
+        _ps.set(sXZ, sY, sXZ * (0.7 + pRand() * 0.5));
+        _pm.compose(_pp, _pq, _ps);
+        pebbleInstanced.setMatrixAt(i, _pm);
+      }
+      pebbleInstanced.instanceMatrix.needsUpdate = true;
+      pebbleInstanced.computeBoundingSphere();
+    }
+    scene.add(pebbleInstanced);
+
+    const ringGeo = new THREE.RingGeometry(3.62, 3.72, 64);
     const ringMat = new THREE.MeshBasicMaterial({
       color: stateRef.current.accentGlowColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.18,
+      depthWrite: false,
     });
     const arenaRing = new THREE.Mesh(ringGeo, ringMat);
     arenaRing.rotation.x = -Math.PI / 2;
-    arenaRing.position.y = -1.24;
+    arenaRing.position.y = 0.201;
     scene.add(arenaRing);
 
     const contactTex = createArenaContactShadow();
-    const contactGeo = new THREE.PlaneGeometry(2.7, 2.7);
+    const contactGeo = new THREE.PlaneGeometry(1, 1);
     const contactMat = new THREE.MeshBasicMaterial({
       map: contactTex,
       transparent: true,
       depthWrite: false,
-      opacity: 0.76,
+      opacity: 0.68,
     });
     const contactShadow = new THREE.Mesh(contactGeo, contactMat);
     contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.y = -1.22;
-    scene.add(contactShadow);
+    contactShadow.position.y = 0.203;
+
+    // Sombras de contacto reales por pata (se alinean bajo cada pata de la criatura)
+    const footShadowGeo = new THREE.PlaneGeometry(1, 1);
+    footShadowGeo.rotateX(-Math.PI / 2);
+    const footShadowMat = new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.86,
+    });
 
     // Anillo de ecolocalización
     const sonarGeo = new THREE.RingGeometry(0.45, 0.52, 48);
@@ -593,7 +798,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     });
     const sonarRing = new THREE.Mesh(sonarGeo, sonarMat);
     sonarRing.rotation.x = -Math.PI / 2;
-    sonarRing.position.y = -1.19;
+    sonarRing.position.y = 0.206;
     scene.add(sonarRing);
 
     const initialDirSnap = autonomousGameDirector.getSnapshot();
@@ -619,7 +824,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         },
       }
     );
-    initialWorldRig.root.position.y = 0.36;
+    initialWorldRig.root.position.y = 1.81;
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
     if (scene.fog instanceof THREE.FogExp2) {
@@ -634,7 +839,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     const sporePhases = new Float32Array(sporeCount);
     for (let i = 0; i < sporeCount; i++) {
       sporePos[i * 3] = (Math.random() - 0.5) * 12.5;
-      sporePos[i * 3 + 1] = -0.8 + Math.random() * 4.6;
+      sporePos[i * 3 + 1] = 0.35 + Math.random() * 4.2;
       sporePos[i * 3 + 2] = (Math.random() - 0.5) * 12.5;
       sporeSpeeds[i] = 0.16 + Math.random() * 0.45;
       sporePhases[i] = Math.random() * Math.PI * 2;
@@ -655,37 +860,39 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     const sporePoints = new THREE.Points(sporeGeo, sporeMat);
     scene.add(sporePoints);
 
-    // 6. Criatura viva: nodo raíz y nodo de respiración/latido desacoplado
+    // 6. Criatura viva: contenedor estricto activeCreatureGroup para evitar duplicaciones
     const creatureRoot = new THREE.Group();
     scene.add(creatureRoot);
+    creatureRoot.add(contactShadow);
+
+    const footShadowGroup = new THREE.Group();
+    footShadowGroup.name = 'footShadowGroup';
+    creatureRoot.add(footShadowGroup);
 
     const creatureLivingAnchor = new THREE.Group();
     creatureRoot.add(creatureLivingAnchor);
 
-    const bioLight = new THREE.PointLight(stateRef.current.accentGlowColor, 1.4, 6.2);
-    bioLight.position.set(0, 0.45, 0.65);
+    // Contenedor único estricto para la criatura en escena
+    const activeCreatureGroup = new THREE.Group();
+    activeCreatureGroup.name = 'activeCreatureGroup';
+    creatureLivingAnchor.add(activeCreatureGroup);
+
+    let creatureFootprintW = 1.4;
+    let creatureFootprintD = 2.0;
+
+    // Luz bio muy sutil para no deslumbrar ni tapar al modelo 3D central
+    const bioLight = new THREE.PointLight(stateRef.current.accentGlowColor, 0.12, 3.5);
+    bioLight.position.set(0, 0.85, 1.2);
     creatureLivingAnchor.add(bioLight);
 
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), initialCfg.maxAnisotropy);
-    const proceduralRig = buildRealistHomunculusRig(
-      toVisualState(stateRef.current, 0, 0, null, {
-        artisticStyle: initialCoreSnap.preferences.artisticStyle,
-        textureSize: initialCfg.textureSize,
-        lowDetailMode: initialCfg.envDetailLevel === 'low',
-      }),
-      maxAniso
-    );
-    proceduralRigRef.current = proceduralRig;
-    creatureLivingAnchor.add(proceduralRig.root);
-
-    // 7. Orbes de energía bioluminiscentes
+    // 7. Orbes de energía sutiles (sin deslumbrar el centro)
     const foodOrbs: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3 }> = [];
-    const orbGeo = new THREE.IcosahedronGeometry(0.16, 1);
+    const orbGeo = new THREE.IcosahedronGeometry(0.045, 1);
     const orbMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
+      color: stateRef.current.accentGlowColor,
       emissive: new THREE.Color(stateRef.current.accentGlowColor),
-      emissiveIntensity: 2.0,
-      roughness: 0.18,
+      emissiveIntensity: 0.16,
+      roughness: 0.6,
     });
 
     spawnFoodOrbRef.current = () => {
@@ -696,26 +903,149 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       foodOrbs.push({ mesh: orb, vel: new THREE.Vector3(0, 0.45, 0) });
     };
 
-    // 8. Carga reactiva de modelos .GLB o Sketchfab (JSZip + LoadingManager) sin reiniciar el contexto WebGL
+    // 8. Control reactivo de morfología 3D (Procedural Dinosaurio / Procedural Homúnculo / Modelo Externo)
+    let disposed = false;
+    let activeConfig: GraphicsQualityConfig = initialCfg;
+    let activeStyle: ArtisticStyleMode = initialCoreSnap.preferences.artisticStyle;
+    let currentDinoRig: ProceduralDinosaurRig | null = null;
+    let currentDinoType: DinosaurSpeciesType | null = null;
     let customModelGroup: THREE.Group | null = null;
     let customMixer: THREE.AnimationMixer | null = null;
     let activeModelKey = '';
+    let activeSpeciesKey = '';
     let lastMutationTier = -1;
     let lastMutationAccent = '';
+
+    const clearAndDisposeActiveCreatureGroup = () => {
+      if (currentDinoRig) {
+        try {
+          currentDinoRig.dispose();
+        } catch {}
+        currentDinoRig = null;
+        currentDinoType = null;
+      }
+      if (customModelGroup) {
+        try {
+          disposeObjectSubtree(customModelGroup);
+        } catch {}
+        customModelGroup = null;
+      }
+      if (proceduralRigRef.current) {
+        try {
+          proceduralRigRef.current.dispose();
+        } catch {}
+        proceduralRigRef.current = null;
+      }
+      while (activeCreatureGroup.children.length > 0) {
+        const child = activeCreatureGroup.children[0];
+        activeCreatureGroup.remove(child);
+        disposeObjectSubtree(child);
+      }
+      while (footShadowGroup.children.length > 0) {
+        footShadowGroup.remove(footShadowGroup.children[0]);
+      }
+    };
+
+    const rebuildFootContactShadows = () => {
+      while (footShadowGroup.children.length > 0) {
+        footShadowGroup.remove(footShadowGroup.children[0]);
+      }
+      activeCreatureGroup.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(activeCreatureGroup);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      creatureFootprintW = THREE.MathUtils.clamp(Number.isFinite(size.x) ? size.x * 0.95 : 1.3, 0.75, 2.8);
+      creatureFootprintD = THREE.MathUtils.clamp(Number.isFinite(size.z) ? size.z * 0.68 : 1.6, 0.9, 3.2);
+
+      if (currentDinoRig && currentDinoRig.footAnchors.length > 0) {
+        for (const anchor of currentDinoRig.footAnchors) {
+          const fMesh = new THREE.Mesh(footShadowGeo, footShadowMat);
+          fMesh.position.set(anchor.x, 0.205, anchor.z);
+          const dia = Math.max(0.28, anchor.radius * 2.35);
+          fMesh.scale.set(dia, 1, dia * 1.18);
+          footShadowGroup.add(fMesh);
+        }
+      } else {
+        const spreadX = Math.max(0.22, creatureFootprintW * 0.26);
+        for (const sx of [-spreadX, spreadX]) {
+          const fMesh = new THREE.Mesh(footShadowGeo, footShadowMat);
+          fMesh.position.set(sx, 0.205, 0.05);
+          fMesh.scale.set(0.42, 1, 0.56);
+          footShadowGroup.add(fMesh);
+        }
+      }
+    };
 
     const updateBloomForExternalModel = () => {
       if (!bloomPass) return;
       const bloomCfg = computeEffectiveBloomConfig(
         activeConfig.bloomStrength,
-        Boolean(customModelGroup)
+        Boolean(customModelGroup || currentDinoRig || proceduralRigRef.current)
       );
       bloomPass.enabled =
         activeConfig.postProcessingEnabled &&
         activeConfig.bloomEnabled &&
         activeStyle !== 'retro_ps1';
-      bloomPass.strength = bloomCfg.strength;
-      bloomPass.threshold = bloomCfg.threshold;
-      bloomPass.radius = bloomCfg.radius;
+      bloomPass.strength = Math.min(bloomCfg.strength, 0.12);
+      bloomPass.threshold = Math.max(bloomCfg.threshold, 0.88);
+      bloomPass.radius = Math.min(bloomCfg.radius, 0.28);
+    };
+
+    const syncActiveCreatureMesh = () => {
+      const snap = stateRef.current;
+      if (snap.customGlbUrl || snap.sketchfabModel) return;
+
+      const rawId = snap.bioFormId || snap.bioFormName || bioFormRef.current?.id || bioFormRef.current?.commonName;
+      const dinoType = isDinosaurSpecies(rawId);
+      const targetKey = dinoType
+        ? `dino:${dinoType}`
+        : `homunculus:${snap.seed}:${snap.primaryColor}:${snap.secondaryColor}:${snap.surface}`;
+
+      if (targetKey === activeSpeciesKey && (currentDinoRig || proceduralRigRef.current)) {
+        return;
+      }
+      activeSpeciesKey = targetKey;
+
+      clearAndDisposeActiveCreatureGroup();
+
+      if (dinoType) {
+        currentDinoRig = buildDinosaurProceduralRig(dinoType);
+        currentDinoType = dinoType;
+        activeCreatureGroup.add(currentDinoRig.root);
+      } else {
+        const pRig = buildRealistHomunculusRig(
+          toVisualState(snap, 0, 0, null, {
+            artisticStyle: activeStyle,
+            textureSize: activeConfig.textureSize,
+            lowDetailMode: activeConfig.envDetailLevel === 'low',
+          }),
+          maxAniso
+        );
+        // Normalizar altura a 1.6 y apoyar base en Y = 0.2 para que siempre sea visible
+        pRig.root.updateMatrixWorld(true);
+        const pBox = new THREE.Box3().setFromObject(pRig.root);
+        const pSize = new THREE.Vector3();
+        const pCenter = new THREE.Vector3();
+        pBox.getSize(pSize);
+        pBox.getCenter(pCenter);
+        if (!Number.isFinite(pSize.y) || pSize.y < 0.001) {
+          pRig.root.scale.set(1, 1, 1);
+          pRig.root.position.set(0, 0.2, 0);
+        } else {
+          const s = 1.6 / pSize.y;
+          pRig.root.scale.multiplyScalar(s);
+          pRig.root.updateMatrixWorld(true);
+          pBox.setFromObject(pRig.root);
+          pBox.getCenter(pCenter);
+          pRig.root.position.x -= pCenter.x;
+          pRig.root.position.z -= pCenter.z;
+          pRig.root.position.y += 0.2 - pBox.min.y;
+        }
+        proceduralRigRef.current = pRig;
+        activeCreatureGroup.add(pRig.root);
+      }
+      rebuildFootContactShadows();
+      updateBloomForExternalModel();
     };
 
     const computeExternalModelKey = (
@@ -737,9 +1067,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       activeModelKey = nextKey;
       setGlbError(null);
 
+      if (!nextKey) {
+        clearAndDisposeActiveCreatureGroup();
+        activeSpeciesKey = '';
+        syncActiveCreatureMesh();
+        return;
+      }
+
       if (customModelGroup) {
-        // Harvest distinctive limbs, spines, or protuberances from the outgoing model
-        // before disposing its heavy buffers/textures so they graft onto the new body!
         if (nextKey && storedMeshesRef.current.length > 0) {
           const harvested = extractDonorPartsForChimera(
             customModelGroup,
@@ -755,16 +1090,11 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
             chimeraDonorBankRef.current = kept;
           }
         }
-        creatureLivingAnchor.remove(customModelGroup);
-        disposeObjectSubtree(customModelGroup);
-        customModelGroup = null;
       }
+
+      clearAndDisposeActiveCreatureGroup();
       storedMeshesRef.current = [];
       customMixer = null;
-      proceduralRig.root.visible = true;
-      updateBloomForExternalModel();
-
-      if (!nextKey) return;
 
       const isSketchfab = !customUrl && Boolean(sketchfabModel);
       const targetUrl = customUrl || sketchfabModel?.archive.rootObjectUrl;
@@ -796,6 +1126,10 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
             }
             return url;
           });
+          manager.addHandler(
+            /(?:textures\/|\.(png|jpe?g|webp|ktx2|gif|bmp|tga|dds|svg)|^data:image\/)/i,
+            new SafeTextureLoader(manager)
+          );
           manager.onError = () => {};
         }
         const loader = new GLTFLoader(manager);
@@ -806,10 +1140,11 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         }
 
         const model = gltf.scene;
-        const { storedMeshes } = collectAndNormalizeLoadedModel(model, 2.15, 0.14);
+        // Normalización exacta: 1.6 de altura y piso en Y = 0.2
+        const { storedMeshes } = collectAndNormalizeLoadedModel(model, 1.6, 0.2);
         storedMeshesRef.current = storedMeshes;
 
-        // Inject GPU organic breathing, underwater undulation & soft flotation vertex shader
+        // Inyectar deformación GPU suave
         attachOrganicGpuDeformation(model, organicGpuUniformsRef.current);
 
         const wrapper = new THREE.Group();
@@ -835,16 +1170,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           });
         }
 
-        // Replace glowing procedural sphere/core and soften bloom so textures & silhouette stay sharp
-        proceduralRig.root.visible = false;
-        creatureLivingAnchor.add(wrapper);
+        activeCreatureGroup.add(wrapper);
+        rebuildFootContactShadows();
         updateBloomForExternalModel();
       } catch {
         if (!disposed) {
-          storedMeshesRef.current = [];
-          customModelGroup = null;
-          proceduralRig.root.visible = true;
-          updateBloomForExternalModel();
+          clearAndDisposeActiveCreatureGroup();
+          activeSpeciesKey = '';
+          syncActiveCreatureMesh();
           if (isSketchfab) {
             onSketchfabLoadFailedRef.current?.();
           } else {
@@ -862,7 +1195,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     // Raycasting y navegación
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
-    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1.25);
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.2);
     const targetWaypoint = new THREE.Vector3(0, 0, 0);
     let manualOverrideTimer = 0;
     let gazeX = 0;
@@ -897,7 +1230,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         feedPulseRef.current = Math.min(2.8, feedPulseRef.current + 1.15);
         touchSquashVel = -0.38;
         touchJoltWobble = 0.22;
-        proceduralRig.triggerFeedPulse(1.15);
+        proceduralRigRef.current?.triggerFeedPulse(1.15);
         mindRef.current.reinforceAction(AutonomousAction.SOCIALIZE_OR_BOND, 0.32);
         triggerAndroidHaptic([30, 25, 45]);
         onTapRef.current?.();
@@ -961,13 +1294,13 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     }
 
     let resizeRaf = 0;
-    let disposed = false;
     let frameId = 0;
     let lastW = width;
     let lastH = height;
     const clock = new THREE.Clock();
-    let activeConfig: GraphicsQualityConfig = initialCfg;
-    let activeStyle: ArtisticStyleMode = initialCoreSnap.preferences.artisticStyle;
+
+    // Montaje inicial (una vez que composer, bloomPass, activeConfig y activeStyle están listos)
+    syncActiveCreatureMesh();
 
     const applyQualityToPipeline = (cfg: GraphicsQualityConfig, style: ArtisticStyleMode) => {
       activeConfig = cfg;
@@ -1005,11 +1338,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         composer.setSize(scaledW, scaledH);
       }
       if (bloomPass) {
-        const bloomCfg = computeEffectiveBloomConfig(cfg.bloomStrength, Boolean(customModelGroup));
+        const bloomCfg = computeEffectiveBloomConfig(
+          cfg.bloomStrength,
+          Boolean(customModelGroup || currentDinoRig || proceduralRigRef.current)
+        );
         bloomPass.enabled = cfg.postProcessingEnabled && cfg.bloomEnabled && style !== 'retro_ps1';
-        bloomPass.strength = bloomCfg.strength;
-        bloomPass.threshold = bloomCfg.threshold;
-        bloomPass.radius = bloomCfg.radius;
+        bloomPass.strength = Math.min(bloomCfg.strength, 0.12);
+        bloomPass.threshold = Math.max(bloomCfg.threshold, 0.88);
+        bloomPass.radius = Math.min(bloomCfg.radius, 0.28);
         bloomPass.resolution.set(scaledW, scaledH);
       }
       if (vignettePass) {
@@ -1132,6 +1468,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
       if (computeExternalModelKey(current.customGlbUrl, current.sketchfabModel) !== activeModelKey) {
         void syncExternalModel(current.customGlbUrl, current.sketchfabModel);
+      } else if (!current.customGlbUrl && !current.sketchfabModel) {
+        syncActiveCreatureMesh();
       }
 
       // 1. Simulación de dinámica de atracción de orbes de biomasa
@@ -1152,7 +1490,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           touchJoltWobble = 0.15;
           mindRef.current.energy = Math.min(1.0, mindRef.current.energy + 0.28);
           mindRef.current.reinforceAction(AutonomousAction.FORAGE_ENERGY, 0.32);
-          proceduralRig.triggerFeedPulse(1.5);
+          proceduralRigRef.current?.triggerFeedPulse(1.5);
           triggerAndroidHaptic([40, 30, 50]);
         } else {
           _toCreature.normalize().multiplyScalar(6.6 * delta);
@@ -1181,7 +1519,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         manualOverrideTimer = Math.max(0, manualOverrideTimer - delta);
       }
 
-      const dynamicLimit = Math.min(7.5, Math.max(2.8, arenaRadiusRef.current * 0.32));
+      const dynamicLimit = Math.min(3.5, Math.max(2.6, arenaRadiusRef.current * 0.25));
       const mindSnap = mindRef.current.thinkAndAct(delta, elapsed, sensors, {
         arenaLimit: dynamicLimit,
         allowLocomotion: !manualGuided,
@@ -1232,16 +1570,19 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       const activeGazeX = THREE.MathUtils.clamp(baseGazeX + microSaccadeX, -1, 1);
       const activeGazeY = THREE.MathUtils.clamp(baseGazeY + microSaccadeY, -1, 1);
 
-      // Desplazamiento vertical y deformación viva desacoplada
-      const breathFloatY = alveolarBreath * (isRestingRef.current ? 0.018 : 0.038);
-      const heartPulseY = heartBeat * 0.014;
-      creatureLivingAnchor.position.y = breathFloatY + heartPulseY + touchSquashVal * 0.25;
+      // Desplazamiento vertical y deformación viva desacoplada (pies firmes sobre Y=0.2 para dinosaurios)
+      const breathFloatY = currentDinoRig ? 0 : alveolarBreath * (isRestingRef.current ? 0.014 : 0.028);
+      const heartPulseY = currentDinoRig ? 0 : heartBeat * 0.01;
+      creatureLivingAnchor.position.y = breathFloatY + heartPulseY + Math.max(-0.04, touchSquashVal * 0.16);
 
       // Escala bio-mecánica (respiración en caja torácica + pulso cardíaco + squash & stretch)
       const breathScaleY = 1.0 + alveolarBreath * 0.028 + heartBeat * 0.018 + touchSquashVal;
       const breathScaleXZ =
         1.0 - alveolarBreath * 0.014 - heartBeat * 0.009 - touchSquashVal * 0.48 + feedPulseRef.current * 0.08;
-      const baseScale = current.bodyScale;
+      const baseScale =
+        currentDinoRig || customModelGroup
+          ? 1.0
+          : THREE.MathUtils.clamp(current.bodyScale || 1.0, 0.85, 1.35);
       creatureLivingAnchor.scale.set(
         baseScale * breathScaleXZ,
         baseScale * breathScaleY,
@@ -1249,35 +1590,27 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       );
 
       // Micro-balanceo pendular orgánico (sway sin asignaciones temporales)
-      const swayRoll = Math.sin(elapsed * (breathFreq * 0.5)) * 0.028 + (Math.sin(elapsed * 9.2) * touchJoltWobble * 0.1);
-      const swayPitch = Math.cos(elapsed * (breathFreq * 0.5)) * 0.02;
+      const swayRoll = Math.sin(elapsed * (breathFreq * 0.5)) * 0.022 + (Math.sin(elapsed * 9.2) * touchJoltWobble * 0.08);
+      const swayPitch = Math.cos(elapsed * (breathFreq * 0.5)) * 0.015;
       _tmpEuler.set(swayPitch, 0, swayRoll, 'XYZ');
       _pitchRollQuat.setFromEuler(_tmpEuler);
       creatureLivingAnchor.quaternion.copy(_pitchRollQuat);
 
-      // 4. Bioluminiscencia reactiva y pulsátil (más sutil cuando hay modelo Sketchfab/GLTF para no quemar texturas)
+      // 4. Bioluminiscencia muy sutil para mantener contraste limpio en la criatura central
       const speakEnergy = current.isSpeaking ? 0.5 + 0.5 * Math.sin(elapsed * 8.2) : 0;
-      const hasExternal = Boolean(customModelGroup);
+      const hasExternal = Boolean(customModelGroup || currentDinoRig);
       _colorAccent.set(current.accentGlowColor);
       bioLight.color.copy(_colorAccent);
       ringMat.color.copy(_colorAccent);
       orbMat.emissive.copy(_colorAccent);
-      bioLight.intensity = hasExternal
-        ? 0.55 + heartBeat * 0.2 + feedPulseRef.current * 0.65 + speakEnergy * 0.3
-        : 1.2 +
-          heartBeat * 0.55 +
-          feedPulseRef.current * 2.2 +
-          mindSnap.bioluminescenceBoost * 0.6 +
-          speakEnergy * 0.9;
+      bioLight.intensity = 0.12 + heartBeat * 0.04 + feedPulseRef.current * 0.1 + speakEnergy * 0.06;
       rimLight.color.copy(_colorAccent);
-      rimLight.intensity = hasExternal
-        ? 0.92 + speakEnergy * 0.35
-        : 1.25 + speakEnergy * 0.65;
+      rimLight.intensity = hasExternal ? 0.65 : 0.75 + speakEnergy * 0.18;
 
-      // Haz volumétrico que fluctúa con el pulso bio-luminescente
+      // Haz volumétrico sutil
       beamMat.opacity = hasExternal
-        ? 0.035 + Math.sin(elapsed * 0.45) * 0.012 + feedPulseRef.current * 0.015
-        : 0.08 + Math.sin(elapsed * 0.45) * 0.03 + feedPulseRef.current * 0.04;
+        ? 0.015 + Math.sin(elapsed * 0.45) * 0.005
+        : 0.025 + Math.sin(elapsed * 0.45) * 0.008;
       volumetricBeam.rotation.y = elapsed * 0.03;
 
       if (customModelGroup) {
@@ -1311,8 +1644,10 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
           lastMutationAccent = current.accentGlowColor;
         }
         customMixer?.update(delta);
-      } else {
-        proceduralRig.update(
+      } else if (currentDinoRig) {
+        currentDinoRig.update(elapsed, delta);
+      } else if (proceduralRigRef.current) {
+        proceduralRigRef.current.update(
           elapsed,
           delta,
           toVisualState(current, activeGazeX, activeGazeY, mindSnap, {
@@ -1323,14 +1658,14 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         );
       }
 
-      // 5. Desplazamiento orgánico suave (cinemática amortiguada)
-      const rotAlpha = 1 - Math.exp(-6.5 * delta);
+      // 5. Desplazamiento orgánico calmado y giro fluido (lerp)
+      const rotAlpha = 1 - Math.exp(-2.2 * delta);
       if (manualGuided) {
         _toTarget.copy(targetWaypoint).sub(creatureRoot.position);
         _toTarget.y = 0;
         const distToTarget = _toTarget.length();
         if (distToTarget > 0.08) {
-          _step.copy(_toTarget).normalize().multiplyScalar(Math.min(distToTarget, delta * 1.45));
+          _step.copy(_toTarget).normalize().multiplyScalar(Math.min(distToTarget, delta * 0.45));
           creatureRoot.position.add(_step);
           const yaw = Math.atan2(_step.x, _step.z);
           _targetQuat.setFromAxisAngle(_upAxis, yaw);
@@ -1342,20 +1677,23 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         const dz = mindSnap.posZ - creatureRoot.position.z;
         creatureRoot.position.x = mindSnap.posX;
         creatureRoot.position.z = mindSnap.posZ;
-        if (Math.hypot(dx, dz) > 0.0025) {
+        if (Math.hypot(dx, dz) > 0.001) {
           const yaw = Math.atan2(dx, dz);
           _targetQuat.setFromAxisAngle(_upAxis, yaw);
           _creatureRotQuat.slerp(_targetQuat, rotAlpha);
           creatureRoot.quaternion.copy(_creatureRotQuat);
         }
       }
+      creatureRoot.position.y = sampleEarthReliefHeight(creatureRoot.position.x, creatureRoot.position.z) - 0.194;
 
-      // Sombra de contacto viva y dinámica según elevación y compresión
-      const activeScale = (customModelGroup ? customModelGroup.scale.x : proceduralRig.root.scale.x || 1) * breathScaleXZ;
-      contactShadow.position.x = creatureRoot.position.x;
-      contactShadow.position.z = creatureRoot.position.z;
-      contactShadow.scale.setScalar(activeScale);
-      contactMat.opacity = THREE.MathUtils.clamp(0.76 - creatureLivingAnchor.position.y * 1.5, 0.42, 0.92);
+      // Sombra de contacto viva y dinámica según elevación, orientación y tamaño real de apoyo
+      contactShadow.scale.set(
+        creatureFootprintW * breathScaleXZ,
+        creatureFootprintD * breathScaleXZ,
+        1
+      );
+      contactMat.opacity = THREE.MathUtils.clamp(0.68 - Math.abs(creatureLivingAnchor.position.y) * 1.4, 0.38, 0.85);
+      footShadowMat.opacity = THREE.MathUtils.clamp(0.88 - Math.abs(creatureLivingAnchor.position.y) * 1.6, 0.45, 0.94);
 
       // Onda de ecolocalización cuando la habilidad está desbloqueada
       if (mindSnap.unlockedSkills.includes(EvolutionarySkill.ECHOLOCATION) && !isRestingRef.current) {
@@ -1388,8 +1726,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         positions[idx] += Math.sin(elapsed * 0.6 + phase) * 0.004;
         positions[idx + 1] += sporeSpeeds[i] * delta * 0.42;
         positions[idx + 2] += Math.cos(elapsed * 0.5 + phase) * 0.004;
-        if (positions[idx + 1] > 3.6) {
-          positions[idx + 1] = -0.8;
+        if (positions[idx + 1] > 4.6) {
+          positions[idx + 1] = 0.35;
           positions[idx] = (Math.random() - 0.5) * 12.5;
           positions[idx + 2] = (Math.random() - 0.5) * 12.5;
         }
@@ -1399,12 +1737,16 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       sporeMat.opacity = 0.65 + Math.sin(elapsed * 1.8) * 0.15;
 
       if (!isOrbitDragging) {
-        _camGoal.set(creatureRoot.position.x * 0.18, 0.32, creatureRoot.position.z * 0.18);
+        _camGoal.set(creatureRoot.position.x * 0.18, 1.0, creatureRoot.position.z * 0.18);
         if (controls.target.distanceTo(_camGoal) > 0.012) {
           controls.target.lerp(_camGoal, 1 - Math.exp(-1.8 * delta));
         }
-        if (camera.position.distanceTo(_presetTargetPos) > 0.02) {
-          camera.position.lerp(_presetTargetPos, 1 - Math.exp(-3.2 * delta));
+        if (presetMovePendingRef.current) {
+          if (camera.position.distanceTo(_presetTargetPos) > 0.04) {
+            camera.position.lerp(_presetTargetPos, 1 - Math.exp(-3.2 * delta));
+          } else {
+            presetMovePendingRef.current = false;
+          }
         }
       }
       controls.update();
@@ -1460,16 +1802,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       foodOrbs.forEach((orb) => scene.remove(orb.mesh));
       orbGeo.dispose();
       orbMat.dispose();
-      if (customModelGroup) {
-        disposeObjectSubtree(customModelGroup);
-      }
+      clearAndDisposeActiveCreatureGroup();
       chimeraDonorBankRef.current.forEach((d) => d.dispose());
       chimeraDonorBankRef.current = [];
       storedMeshesRef.current = [];
       disposeWorldEnvironmentRig(worldRigRef.current, scene);
       worldRigRef.current = null;
-      proceduralRig.dispose();
-      proceduralRigRef.current = null;
       beamGeo.dispose();
       beamMat.dispose();
       beamTex.dispose();
@@ -1480,11 +1818,18 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       sporeTex.dispose();
       floorGeo.dispose();
       floorMat.dispose();
+      earthTextures.colorMap.dispose();
+      earthTextures.roughnessMap.dispose();
+      earthTextures.bumpMap.dispose();
+      pebbleGeo.dispose();
+      pebbleMat.dispose();
       ringGeo.dispose();
       ringMat.dispose();
       contactGeo.dispose();
       contactMat.dispose();
       contactTex.dispose();
+      footShadowGeo.dispose();
+      footShadowMat.dispose();
       neuralGraphicsCore.memoryManager.releaseTexture(envTexture);
       composer?.dispose();
       renderer.dispose();
@@ -1547,7 +1892,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         },
       }
     );
-    nextWorldRig.root.position.y = 0.36;
+    nextWorldRig.root.position.y = 1.81;
     worldRigRef.current = nextWorldRig;
     scene.add(nextWorldRig.root);
     if (scene.fog instanceof THREE.FogExp2) {
