@@ -383,15 +383,15 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
   useEffect(() => {
     if (cameraPreset === 'front') {
-      _presetTargetPos.set(0, 1.45, 4.8);
+      _presetTargetPos.set(0, 1.85, 7.2);
     } else if (cameraPreset === 'orbit') {
-      _presetTargetPos.set(3.4, 1.6, 4.2);
+      _presetTargetPos.set(4.2, 2.1, 6.5);
     } else if (cameraPreset === 'top') {
-      _presetTargetPos.set(0.1, 5.6, 2.2);
+      _presetTargetPos.set(0.1, 7.2, 3.2);
     } else if (cameraPreset === 'close') {
-      _presetTargetPos.set(0, 0.75, 2.8);
+      _presetTargetPos.set(0, 1.15, 4.2);
     } else if (cameraPreset === 'world') {
-      _presetTargetPos.set(0, 3.2, 8.4);
+      _presetTargetPos.set(0, 4.2, 10.5);
     }
   }, [cameraPreset]);
 
@@ -470,16 +470,16 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     scene.environmentIntensity = 0.82;
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 90);
-    camera.position.set(0, 2.05, 5.4);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
+    camera.position.set(0, 2.6, 7.8);
     camera.lookAt(0, 0.35, 0);
 
     const controls = new OrbitControls(camera, canvasEl);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.enablePan = false;
-    controls.minDistance = 2.2;
-    controls.maxDistance = 11.0;
+    controls.minDistance = 2.4;
+    controls.maxDistance = 16.0;
     controls.maxPolarAngle = Math.PI * 0.47;
     controls.target.set(0, 0.35, 0);
     let isOrbitDragging = false;
@@ -771,9 +771,34 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       if (!targetUrl) return;
 
       try {
-        const loader = isSketchfab && sketchfabModel
-          ? new GLTFLoader(sketchfabModel.archive.createLoadingManager())
-          : new GLTFLoader();
+        const fallback1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgAB/6X99wAAAABJRU5ErkJggg==';
+        let manager: THREE.LoadingManager;
+        if (isSketchfab && sketchfabModel) {
+          manager = sketchfabModel.archive.createLoadingManager();
+        } else {
+          manager = new THREE.LoadingManager();
+          manager.setURLModifier((url: string) => {
+            if (!url) return url;
+            if (url.startsWith('data:')) return url;
+            if (url.startsWith('blob:')) {
+              const stripped = url
+                .replace(/^blob:[^/]*\/\/[^/]+\//i, '')
+                .replace(/^blob:[^/]+\//i, '')
+                .replace(/^[0-9a-f-]{32,36}\//i, '');
+              const lower = stripped.toLowerCase();
+              const ext = lower.split('.').pop() || '';
+              if (
+                ['png', 'jpg', 'jpeg', 'webp', 'ktx2', 'gif', 'bmp', 'tga', 'dds', 'svg'].includes(ext) ||
+                lower.includes('texture')
+              ) {
+                return fallback1x1;
+              }
+            }
+            return url;
+          });
+          manager.onError = () => {};
+        }
+        const loader = new GLTFLoader(manager);
         const gltf = await loader.loadAsync(targetUrl);
         if (disposed || activeModelKey !== nextKey) {
           disposeObjectSubtree(gltf.scene);

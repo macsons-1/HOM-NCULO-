@@ -112,6 +112,15 @@ describe('Sketchfab Integration & JSZip 3D Pipeline', () => {
       const manager = extracted.createLoadingManager();
       assert.equal(manager.resolveURL('textures/chitin_baseColor.png'), texUrl);
 
+      // Verify Three.js runtime behavior where LoaderUtils.resolveURL prepends the model blob base URL
+      assert.equal(manager.resolveURL('blob:http://localhost:3000/textures/chitin_baseColor.png'), texUrl);
+
+      // Verify unresolvable or missing textures cleanly return 1x1 transparent PNG data URI
+      const missingTex = manager.resolveURL('blob:http://localhost:3000/textures/Background_diffuse.png');
+      assert.ok(missingTex.startsWith('data:image/png;base64,'));
+      const missingBaseColor = manager.resolveURL('blob:http://localhost:3000/textures/1001_baseColor.png');
+      assert.ok(missingBaseColor.startsWith('data:image/png;base64,'));
+
       extracted.cleanup();
       extracted.cleanup(); // Idempotent second cleanup
       assert.equal(revoked.length, created.length);

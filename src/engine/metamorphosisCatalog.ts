@@ -5,9 +5,9 @@ import type {
   SpeciesOriginCategory,
 } from '../types/homunculus';
 
-export const DEFAULT_FORM_DURATION_MS = 60 * 60 * 1000; // 1 hora: la criatura evoluciona y muta cada 1 hora
-export const MIN_FORM_DURATION_MS = 30 * 60 * 1000; // 30 min mínimo
-export const MAX_FORM_DURATION_MS = 120 * 60 * 1000; // 2 horas máximo
+export const DEFAULT_FORM_DURATION_MS = 4 * 60 * 60 * 1000; // 4 horas
+export const MIN_FORM_DURATION_MS = 60 * 60 * 1000; // 1 hora mínimo
+export const MAX_FORM_DURATION_MS = 12 * 60 * 60 * 1000; // 12 horas máximo
 
 export interface AncestralBiologySkillDef {
   id: string;

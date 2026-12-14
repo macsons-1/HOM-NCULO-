@@ -143,15 +143,66 @@ export async function extractGltfArchiveFromZip(
   const exactPathToUrl = new Map<string, string>();
   const baseNameToUrl = new Map<string, string>();
   const createdUrls: string[] = [];
+  const createdUrlsSet = new Set<string>();
 
   try {
     for (const entry of entries) {
-      const data = await entry.async('uint8array');
+      let data = await entry.async('uint8array');
+
+      if (entry === rootEntry && normalizedRootPath.toLowerCase().endsWith('.gltf')) {
+        try {
+          let gltfText = await entry.async('text');
+          const gltfJson = JSON.parse(gltfText) as { images?: Array<{ uri?: string }> };
+          const fallbackDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgAB/6X99wAAAABJRU5ErkJggg==';
+
+          const zipPathSet = new Set<string>();
+          const zipBaseSet = new Set<string>();
+          for (const ent of entries) {
+            const norm = normalizeZipPath(ent.name);
+            zipPathSet.add(norm.toLowerCase());
+            const base = norm.split('/').pop();
+            if (base) zipBaseSet.add(base.toLowerCase());
+          }
+
+          if (Array.isArray(gltfJson.images)) {
+            for (const img of gltfJson.images) {
+              if (img && typeof img.uri === 'string' && img.uri.trim().length > 0) {
+                const rawUri = img.uri.trim();
+                const normUri = normalizeZipPath(rawUri).toLowerCase();
+                const joinedUri = rootDir ? normalizeZipPath(`${rootDir}/${rawUri}`).toLowerCase() : normUri;
+                const base = (rawUri.split('/').pop() || rawUri).toLowerCase();
+
+                const found = zipPathSet.has(normUri) || zipPathSet.has(joinedUri) || zipBaseSet.has(base);
+                if (!found) {
+                  gltfText = gltfText.replaceAll(`"${img.uri}"`, `"${fallbackDataUri}"`);
+                  gltfText = gltfText.replaceAll(`'${img.uri}'`, `'${fallbackDataUri}'`);
+                }
+              }
+            }
+          }
+
+          // Broad regex pass to catch any other image path references in gltf json
+          const imageUriRegex = /"([^"]+\.(?:png|jpg|jpeg|webp|ktx2|gif|bmp))"/gi;
+          gltfText = gltfText.replace(imageUriRegex, (match, uriPath) => {
+            const norm = normalizeZipPath(uriPath).toLowerCase();
+            const base = (uriPath.split('/').pop() || uriPath).toLowerCase();
+            const found = zipPathSet.has(norm) || zipBaseSet.has(base);
+            if (!found) {
+              return `"${fallbackDataUri}"`;
+            }
+            return match;
+          });
+
+          data = new TextEncoder().encode(gltfText);
+        } catch {}
+      }
+
       const copy = new Uint8Array(data.byteLength);
       copy.set(data);
       const blob = new Blob([copy], { type: getMimeTypeForEntry(entry.name) });
       const objectUrl = URL.createObjectURL(blob);
       createdUrls.push(objectUrl);
+      createdUrlsSet.add(objectUrl);
 
       const normalized = normalizeZipPath(entry.name);
       exactPathToUrl.set(normalized, objectUrl);
@@ -182,24 +233,36 @@ export async function extractGltfArchiveFromZip(
     throw new Error('No se pudo asignar URL de memoria al archivo raíz glTF.');
   }
 
+  const FALLBACK_1X1_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgAB/6X99wAAAABJRU5ErkJggg==';
+
   const resolveAssetUrl = (requestedUrl: string): string => {
     if (!requestedUrl) return requestedUrl;
-    if (requestedUrl.startsWith('blob:') || requestedUrl.startsWith('data:')) {
+    if (createdUrlsSet.has(requestedUrl) || requestedUrl.startsWith('data:')) {
       return requestedUrl;
     }
 
-    let decoded = requestedUrl;
+    let clean = requestedUrl;
+    if (clean.startsWith('blob:')) {
+      clean = clean.replace(/^blob:[^/]*\/\/[^/]+\//i, '').replace(/^blob:[^/]+\//i, '');
+      clean = clean.replace(/^[0-9a-f-]{32,36}\//i, '');
+    } else if (clean.startsWith('http://') || clean.startsWith('https://')) {
+      clean = clean.replace(/^https?:\/\/[^/]+\//i, '');
+      clean = clean.replace(/^[0-9a-f-]{32,36}\//i, '');
+    }
+
     try {
-      decoded = decodeURIComponent(requestedUrl);
+      clean = decodeURIComponent(clean);
     } catch {
       // Keep original string if percent-encoding is malformed
     }
 
-    const withoutQuery = decoded.split('#')[0].split('?')[0];
+    const withoutQuery = clean.split('#')[0].split('?')[0];
     const cleanRel = normalizeZipPath(withoutQuery);
+    const cleanRelLower = cleanRel.toLowerCase();
 
     // 1. Direct normalized path match
-    const direct = exactPathToUrl.get(cleanRel) || exactPathToUrl.get(cleanRel.toLowerCase());
+    const direct = exactPathToUrl.get(cleanRel) || exactPathToUrl.get(cleanRelLower);
     if (direct) return direct;
 
     // 2. Relative to root .gltf directory
@@ -209,10 +272,27 @@ export async function extractGltfArchiveFromZip(
       if (joinedMatch) return joinedMatch;
     }
 
-    // 3. Basename fallback for nested texture folders
+    // 3. Suffix / subpath matching (e.g. textures/foo.jpg matching scene/textures/foo.jpg)
+    for (const [entryPath, url] of exactPathToUrl.entries()) {
+      if (entryPath.endsWith(cleanRelLower) || cleanRelLower.endsWith(entryPath)) {
+        return url;
+      }
+    }
+
+    // 4. Basename fallback for nested texture folders
     const base = cleanRel.split('/').pop() || cleanRel;
-    const baseMatch = baseNameToUrl.get(base) || baseNameToUrl.get(base.toLowerCase());
+    const baseLower = base.toLowerCase();
+    const baseMatch = baseNameToUrl.get(base) || baseNameToUrl.get(baseLower);
     if (baseMatch) return baseMatch;
+
+    // 5. If it's an image texture that wasn't found in zip, return 1x1 fallback data URI to prevent loader errors
+    const lowerExt = baseLower.split('.').pop() || '';
+    if (
+      ['png', 'jpg', 'jpeg', 'webp', 'ktx2', 'gif', 'bmp', 'tga', 'dds', 'svg'].includes(lowerExt) ||
+      cleanRelLower.includes('texture')
+    ) {
+      return FALLBACK_1X1_PNG;
+    }
 
     return requestedUrl;
   };
@@ -231,6 +311,9 @@ export async function extractGltfArchiveFromZip(
   const createLoadingManager = () => {
     const manager = new THREE.LoadingManager();
     manager.setURLModifier((url) => resolveAssetUrl(url));
+    manager.onError = () => {
+      // Gracefully prevent missing optional texture errors from halting the application
+    };
     return manager;
   };
 

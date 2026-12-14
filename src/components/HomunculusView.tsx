@@ -22,6 +22,7 @@ import { NeuralGraphicsControlCenter } from './NeuralGraphicsControlCenter';
 import { AutonomousDirectorPanel } from './AutonomousDirectorPanel';
 import { neuralGraphicsCore } from '../graphics/NeuralGraphicsCore';
 import { autonomousGameDirector } from '../graphics/director/AutonomousGameDirector';
+import { convertCustomFilesToGlbUrl } from '../services/customModelService';
 import {
   STAGE_LABELS,
   TRAIT_METADATA,
@@ -1679,17 +1680,17 @@ export function HomunculusView({
     };
   }, []);
 
-  const handleGlbFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleGlbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
     e.target.value = '';
-    if (!file) return;
-    if (!/\.(glb|gltf)$/i.test(file.name)) {
-      showTapHint('Selecciona un archivo 3D local en formato .glb o .gltf.');
-      return;
+    if (!files || files.length === 0) return;
+    try {
+      const nextUrl = await convertCustomFilesToGlbUrl(files);
+      setCustomGlbUrl(nextUrl);
+      showTapHint('Modelo 3D (.glb/.gltf/.obj/.mtl) cargado y asignado a la criatura.');
+    } catch (err) {
+      showTapHint(err instanceof Error ? err.message : 'No se pudo procesar el modelo 3D.');
     }
-    const nextUrl = URL.createObjectURL(file);
-    setCustomGlbUrl(nextUrl);
-    showTapHint(`Modelo 3D local cargado: ${file.name}`);
   };
 
   const handleCreatureTap = () => {
@@ -2118,7 +2119,8 @@ export function HomunculusView({
       <input
         ref={glbInputRef}
         type="file"
-        accept=".glb,.gltf"
+        accept=".glb,.gltf,.obj,.mtl,image/*"
+        multiple
         onChange={handleGlbFileChange}
         className="hidden"
       />

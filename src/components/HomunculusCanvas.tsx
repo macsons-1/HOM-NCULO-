@@ -416,8 +416,8 @@ function ProceduralHomunculusCanvas({
     scene.fog = new THREE.FogExp2('#07080C', 0.045);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 80);
-    camera.position.set(0, 0.25, compact ? 5.8 : 5.1);
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
+    camera.position.set(0, 0.35, compact ? 7.8 : 7.2);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
@@ -515,8 +515,8 @@ function ProceduralHomunculusCanvas({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.enablePan = false;
-    controls.minDistance = 1.8;
-    controls.maxDistance = 12.5;
+    controls.minDistance = 2.0;
+    controls.maxDistance = 18.0;
     controls.target.set(0, 0.14, 0);
     controls.addEventListener('start', () => {
       presetTargetRef.current = null;
