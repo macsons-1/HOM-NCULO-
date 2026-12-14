@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ArtisticStyleMode } from '../graphics/GraphicsProfileManager';
 import type { BiologicalPattern } from './biologicalTextures';
 
 export interface FullPbrSkinMaps {
@@ -18,6 +19,7 @@ export interface FullPbrSkinOptions {
   accentColor: string;
   maxAnisotropy?: number;
   textureSize?: 256 | 512 | 1024;
+  artisticStyle?: ArtisticStyleMode;
 }
 
 export interface FullPbrRig {
@@ -33,6 +35,7 @@ export interface FullPbrRig {
     bioluminescence?: number;
     translucency?: number;
     mimicryFactor?: number;
+    artisticStyle?: ArtisticStyleMode;
   }) => void;
   updateMaps: (opts: FullPbrSkinOptions) => void;
   dispose: () => void;
@@ -379,6 +382,16 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
 
   const normalMap = heightCanvasToNormalTex(heightCanvas, 3.0, maxAniso);
 
+  if (opts.artisticStyle === 'retro_ps1') {
+    for (const tex of [colorMap, roughnessMap, aoMap, emissiveMap, normalMap]) {
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.anisotropy = 1;
+      tex.needsUpdate = true;
+    }
+  }
+
   return {
     colorMap,
     normalMap,
@@ -395,6 +408,12 @@ export function createFullPbrSkinMaps(opts: FullPbrSkinOptions): FullPbrSkinMaps
   };
 }
 
+function artisticStyleToInt(style?: ArtisticStyleMode): number {
+  if (style === 'retro_ps1') return 1;
+  if (style === 'stylized_next_gen') return 2;
+  return 0;
+}
+
 export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRig {
   let maps = createFullPbrSkinMaps(opts);
 
@@ -407,6 +426,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
     uBioluminescence: { value: 0.45 },
     uTranslucency: { value: 0.45 },
     uMimicryFactor: { value: 0 },
+    uStyleMode: { value: artisticStyleToInt(opts.artisticStyle) },
     uVeinColor: { value: new THREE.Color(opts.accentColor) },
     uSssColor: { value: new THREE.Color(opts.accentColor) },
   };
@@ -449,6 +469,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
     shader.uniforms.uBioluminescence = uniforms.uBioluminescence;
     shader.uniforms.uTranslucency = uniforms.uTranslucency;
     shader.uniforms.uMimicryFactor = uniforms.uMimicryFactor;
+    shader.uniforms.uStyleMode = uniforms.uStyleMode;
     shader.uniforms.uVeinColor = uniforms.uVeinColor;
     shader.uniforms.uSssColor = uniforms.uSssColor;
 
@@ -483,6 +504,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
         uniform float uBioluminescence;
         uniform float uTranslucency;
         uniform float uMimicryFactor;
+        uniform float uStyleMode;
         uniform vec3 uVeinColor;
         uniform vec3 uSssColor;
         varying vec3 vLocalPos;
@@ -575,6 +597,15 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
         gl_FragColor.rgb += wetSheen;
         gl_FragColor.rgb += vec3(0.08, 0.15, 0.22) * microCell * rimSss * 0.24;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, mimicTint * (0.48 + 0.52 * rimSss), clamp(mimicSkill * uMimicryFactor * 0.46, 0.0, 0.5));
+
+        if (uStyleMode > 1.5) {
+          // Stylized Next-Gen: heightened rim separation and luminous shading bands
+          float stylizedRim = smoothstep(0.45, 0.85, rimSss);
+          gl_FragColor.rgb += uSssColor * stylizedRim * 0.28;
+        } else if (uStyleMode > 0.5 && uStyleMode < 1.5) {
+          // Retro PS1: crisp stepped tonal response without changing genetic hue
+          gl_FragColor.rgb = floor(gl_FragColor.rgb * 18.0 + 0.5) / 18.0;
+        }
         #include <dithering_fragment>`
       );
   };
@@ -592,6 +623,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
       bioluminescence = 0.45,
       translucency = 0.45,
       mimicryFactor = 0,
+      artisticStyle,
     }) => {
       uniforms.uTime.value = time;
       uniforms.uFeedPulse.value = feedPulse;
@@ -601,6 +633,7 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
       uniforms.uBioluminescence.value = bioluminescence;
       uniforms.uTranslucency.value = translucency;
       uniforms.uMimicryFactor.value = mimicryFactor;
+      uniforms.uStyleMode.value = artisticStyleToInt(artisticStyle);
       uniforms.uVeinColor.value.set(veinColor);
       uniforms.uSssColor.value.set(sssColor);
     },
@@ -617,6 +650,11 @@ export function createFullPbrShaderMaterial(opts: FullPbrSkinOptions): FullPbrRi
       material.clearcoat = isNextCarapace ? 0.85 : isNextAbyssal ? 0.72 : 0.52;
       material.roughness = isNextCarapace ? 0.38 : isNextAbyssal ? 0.32 : 0.45;
       material.metalness = isNextCarapace ? 0.16 : 0.05;
+      if (nextOpts.artisticStyle === 'retro_ps1') {
+        material.flatShading = true;
+      } else {
+        material.flatShading = false;
+      }
       material.needsUpdate = true;
       maps.dispose();
       maps = nextMaps;

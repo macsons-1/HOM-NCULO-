@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ArtisticStyleMode } from '../graphics/GraphicsProfileManager';
 import type {
   DefenseSystemEntry,
   DefenseSystemKind,
@@ -84,14 +85,15 @@ export interface WorldEnvironmentRig {
 function createBasaltMyceliumTextures(
   chamberColor: THREE.Color,
   goldColor: THREE.Color,
-  inLimbo: boolean
+  inLimbo: boolean,
+  size: 256 | 512 = 512,
+  retroNearest = false
 ): {
   colorMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
-  const size = 512;
   const colorCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
   const bumpCanvas = document.createElement('canvas');
@@ -208,6 +210,11 @@ function createBasaltMyceliumTextures(
 
   for (const t of [colorMap, roughnessMap, bumpMap, emissiveMap]) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (retroNearest) {
+      t.magFilter = THREE.NearestFilter;
+      t.minFilter = THREE.NearestFilter;
+      t.generateMipmaps = false;
+    }
   }
 
   return { colorMap, roughnessMap, bumpMap, emissiveMap };
@@ -349,12 +356,24 @@ export function buildWorldEnvironmentRig(
     worldExpansionTier?: number;
     defenseSystems?: DefenseSystemEntry[];
     dynamicMutationCount?: number;
+    worldGraphics?: {
+      particleDensity?: number;
+      detailLevel?: 'low' | 'medium' | 'high' | 'ultra';
+      volumetricsEnabled?: boolean;
+      artisticStyle?: ArtisticStyleMode;
+    };
   }
 ): WorldEnvironmentRig {
   const root = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
+
+  const gfx = creatureDefenseState?.worldGraphics;
+  const detailLevel = gfx?.detailLevel ?? 'high';
+  const particleDensity = Math.min(1.5, Math.max(0.2, gfx?.particleDensity ?? 1.0));
+  const volumetricsEnabled = gfx?.volumetricsEnabled ?? true;
+  const artisticStyle = gfx?.artisticStyle ?? 'cinematic_realism';
 
   const ecosystem = ecosystemInput || createInitialEcosystemState();
   const effectiveArenaRadius = Math.max(
@@ -373,12 +392,25 @@ export function buildWorldEnvironmentRig(
   const chamberColor = new THREE.Color(worldTintHex || (valence < 0 ? '#7c3aed' : '#38bdf8'));
   const goldColor = new THREE.Color('#d4af37');
 
-  const floorMaps = createBasaltMyceliumTextures(chamberColor, goldColor, inLimbo);
+  const floorTexSize: 256 | 512 =
+    detailLevel === 'low' || artisticStyle === 'retro_ps1' ? 256 : 512;
+  const floorMaps = createBasaltMyceliumTextures(
+    chamberColor,
+    goldColor,
+    inLimbo,
+    floorTexSize,
+    artisticStyle === 'retro_ps1'
+  );
   textures.push(floorMaps.colorMap, floorMaps.roughnessMap, floorMaps.bumpMap, floorMaps.emissiveMap);
 
-  const floorRingGeo = new THREE.RingGeometry(1.15, 1.21, 72);
-  const outerRingGeo = new THREE.RingGeometry(2.45 * Math.min(1.6, arenaScale), 2.51 * Math.min(1.6, arenaScale), 72);
-  const gridCircleGeo = new THREE.CircleGeometry((inLimbo ? 11.2 : 8.6) * arenaScale, 72);
+  const circleSegments = detailLevel === 'low' ? 36 : detailLevel === 'medium' ? 48 : 72;
+  const floorRingGeo = new THREE.RingGeometry(1.15, 1.21, circleSegments);
+  const outerRingGeo = new THREE.RingGeometry(
+    2.45 * Math.min(1.6, arenaScale),
+    2.51 * Math.min(1.6, arenaScale),
+    circleSegments
+  );
+  const gridCircleGeo = new THREE.CircleGeometry((inLimbo ? 11.2 : 8.6) * arenaScale, circleSegments);
   geometries.push(floorRingGeo, outerRingGeo, gridCircleGeo);
 
   const floorDiscMat = new THREE.MeshPhysicalMaterial({
@@ -441,7 +473,7 @@ export function buildWorldEnvironmentRig(
     limboGroup.add(eMesh);
   }
 
-  const outcropCount = 28;
+  const outcropCount = detailLevel === 'low' ? 14 : detailLevel === 'medium' ? 20 : 28;
   const basaltColGeo = new THREE.CylinderGeometry(0.18, 0.34, 1.4, 6);
   basaltColGeo.translate(0, 0.7, 0);
   const basaltMat = new THREE.MeshStandardMaterial({
@@ -584,24 +616,26 @@ export function buildWorldEnvironmentRig(
   });
   materials.push(volConeMat);
 
-  const coneGeo1 = new THREE.ConeGeometry(3.6, 6.2, 32, 1, true);
+  const coneGeo1 = new THREE.ConeGeometry(3.6, 6.2, detailLevel === 'low' ? 16 : 32, 1, true);
   coneGeo1.translate(0, -3.1, 0);
   geometries.push(coneGeo1);
   const volCone1 = new THREE.Mesh(coneGeo1, volConeMat);
   volCone1.position.set(0, 4.4, 0);
+  volCone1.visible = volumetricsEnabled;
   root.add(volCone1);
 
-  const coneGeo2 = new THREE.ConeGeometry(2.4, 5.0, 24, 1, true);
+  const coneGeo2 = new THREE.ConeGeometry(2.4, 5.0, detailLevel === 'low' ? 14 : 24, 1, true);
   coneGeo2.translate(0, -2.5, 0);
   geometries.push(coneGeo2);
   const volCone2 = new THREE.Mesh(coneGeo2, volConeMat);
   volCone2.position.set(1.4, 3.6, -1.2);
   volCone2.rotation.z = -0.18;
   volCone2.rotation.x = 0.14;
+  volCone2.visible = volumetricsEnabled;
   root.add(volCone2);
 
   // Atmospheric Fog & Floating Dust Motes (Multi-layered subtle particulate volume)
-  const motesCount = 140;
+  const motesCount = Math.max(28, Math.round(140 * particleDensity));
   const motesPos = new Float32Array(motesCount * 3);
   const motesPhase = new Float32Array(motesCount);
   let pSeed = 424242;
@@ -747,7 +781,7 @@ export function buildWorldEnvironmentRig(
   materials.push(skyDomeMat);
   root.add(skyDome);
 
-  const starCount = 96;
+  const starCount = Math.max(32, Math.round(96 * particleDensity));
   const starPositions = new Float32Array(starCount * 3);
   let sSeed = 31337;
   const sRand = () => {

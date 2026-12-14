@@ -9,6 +9,18 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GraphicsLifecycleManager } from '../graphics/GraphicsLifecycleManager';
+import {
+  neuralGraphicsCore,
+  SpatialReconstructionShader,
+} from '../graphics/NeuralGraphicsCore';
+import type { ArtisticStyleMode, GraphicsQualityConfig } from '../graphics/GraphicsProfileManager';
+import type { LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
+import {
+  applyMutationToStoredMeshes,
+  collectAndNormalizeLoadedModel,
+  computeEffectiveBloomConfig,
+} from '../three/sketchfabModelHelper';
 import {
   buildRealistHomunculusRig,
   type BuiltCreatureRig,
@@ -70,6 +82,8 @@ export interface Homunculus3DState {
   isSpeaking: boolean;
   isMuted: boolean;
   customGlbUrl?: string;
+  sketchfabModel?: LoadedSketchfabEvolutionModel | null;
+  mutationTier?: number;
 }
 
 export interface HomunculusMaster3DProps {
@@ -86,8 +100,10 @@ export interface HomunculusMaster3DProps {
   inLimbo?: boolean;
   isResting?: boolean;
   externalGaze?: { x: number; y: number } | null;
+  cameraPreset?: 'front' | 'orbit' | 'top' | 'close' | 'world';
   onCreatureTap?: () => void;
   onMindSnapshot?: (snap: AutonomousMindSnapshot) => void;
+  onSketchfabLoadFailed?: () => void;
   className?: string;
 }
 
@@ -97,26 +113,18 @@ const _groundHit = new THREE.Vector3();
 const _toTarget = new THREE.Vector3();
 const _step = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
+const _presetTargetPos = new THREE.Vector3(0, 1.85, 5.2);
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _targetQuat = new THREE.Quaternion();
 const _creatureRotQuat = new THREE.Quaternion();
 const _pitchRollQuat = new THREE.Quaternion();
 const _colorAccent = new THREE.Color();
-const _colorKey = new THREE.Color();
+const _tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 
-function detectSoftwareGl(): boolean {
-  try {
-    const probe = document.createElement('canvas');
-    const gl = probe.getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
+function styleModeToInt(style: ArtisticStyleMode): number {
+  if (style === 'retro_ps1') return 1;
+  if (style === 'stylized_next_gen') return 2;
+  return 0;
 }
 
 function triggerAndroidHaptic(pattern: number | number[] = 25): void {
@@ -224,7 +232,12 @@ function toVisualState(
   s: Homunculus3DState,
   gazeX: number,
   gazeY: number,
-  mindSnap?: AutonomousMindSnapshot | null
+  mindSnap?: AutonomousMindSnapshot | null,
+  gfx?: {
+    artisticStyle?: ArtisticStyleMode;
+    textureSize?: 256 | 512 | 1024;
+    lowDetailMode?: boolean;
+  }
 ): CreatureVisualState {
   const mappedArchetype: CreatureFormArchetype =
     s.archetype === 'arthropod_extinct' ? 'arthropod' : s.archetype;
@@ -251,6 +264,9 @@ function toVisualState(
     translucency: 0.45,
     mimicryFactor: mindSnap?.mimicryFactor ?? 0,
     mindStress: mindSnap?.stress ?? 0,
+    artisticStyle: gfx?.artisticStyle,
+    textureSize: gfx?.textureSize,
+    lowDetailMode: gfx?.lowDetailMode,
   };
 }
 
@@ -295,8 +311,10 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   inLimbo = false,
   isResting = false,
   externalGaze = null,
+  cameraPreset = 'front',
   onCreatureTap,
   onMindSnapshot,
+  onSketchfabLoadFailed,
   className = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -310,10 +328,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   const externalGazeRef = useRef<{ x: number; y: number } | null>(externalGaze);
   const onTapRef = useRef(onCreatureTap);
   const onMindSnapshotRef = useRef(onMindSnapshot);
+  const onSketchfabLoadFailedRef = useRef(onSketchfabLoadFailed);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const worldRigRef = useRef<WorldEnvironmentRig | null>(null);
   const feedPulseRef = useRef<number>(0);
   const proceduralRigRef = useRef<BuiltCreatureRig | null>(null);
+  const storedMeshesRef = useRef<THREE.Mesh[]>([]);
   const spawnFoodOrbRef = useRef<(() => void) | null>(null);
   const mindRef = useRef<AutonomousCreatureMind>(new AutonomousCreatureMind(state.seed));
   const [glbError, setGlbError] = useState<string | null>(null);
@@ -329,6 +349,21 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
   externalGazeRef.current = externalGaze;
   onTapRef.current = onCreatureTap;
   onMindSnapshotRef.current = onMindSnapshot;
+  onSketchfabLoadFailedRef.current = onSketchfabLoadFailed;
+
+  useEffect(() => {
+    if (cameraPreset === 'front') {
+      _presetTargetPos.set(0, 1.45, 4.8);
+    } else if (cameraPreset === 'orbit') {
+      _presetTargetPos.set(3.4, 1.6, 4.2);
+    } else if (cameraPreset === 'top') {
+      _presetTargetPos.set(0.1, 5.6, 2.2);
+    } else if (cameraPreset === 'close') {
+      _presetTargetPos.set(0, 0.75, 2.8);
+    } else if (cameraPreset === 'world') {
+      _presetTargetPos.set(0, 3.2, 8.4);
+    }
+  }, [cameraPreset]);
 
   useEffect(() => {
     mindRef.current.syncLevelAndWeights(state.level, {
@@ -354,23 +389,32 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    const isSoftwareGl = detectSoftwareGl();
+    const initialCoreSnap = neuralGraphicsCore.getSnapshot();
+    const initialCfg = initialCoreSnap.effectiveConfig;
+    const isSoftwareGl = initialCoreSnap.capabilities.isSoftwareRenderer || !initialCoreSnap.capabilities.webgl2Supported;
     const width = Math.max(200, container.clientWidth);
     const height = Math.max(200, container.clientHeight);
-    const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || width < 768;
+    const isMobile = initialCoreSnap.capabilities.isMobileViewport;
+    neuralGraphicsCore.updateInternalResolution(width, height);
 
-    // 1. Renderer WebGL PBR cinematográfico y eficiente
+    // 1. Renderer WebGL PBR cinematográfico supervisado por Neural Graphics Core
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: initialCfg.antialias && !isSoftwareGl,
       powerPreference: 'high-performance',
       stencil: false,
     });
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height, false);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    const initialDpr = Math.min(window.devicePixelRatio || 1, initialCfg.maxPixelRatio);
+    renderer.setPixelRatio(initialDpr);
+    renderer.setSize(
+      Math.max(160, Math.round(width * initialCfg.resolutionScale)),
+      Math.max(160, Math.round(height * initialCfg.resolutionScale)),
+      false
+    );
+    renderer.shadowMap.enabled = initialCfg.shadowsEnabled;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure =
+      initialCoreSnap.preferences.artisticStyle === 'stylized_next_gen' ? 1.18 : 1.1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const canvasEl = renderer.domElement;
@@ -378,18 +422,10 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     canvasEl.style.height = '100%';
     canvasEl.style.display = 'block';
     canvasEl.style.touchAction = 'none';
+    canvasEl.style.imageRendering =
+      initialCoreSnap.preferences.artisticStyle === 'retro_ps1' ? 'pixelated' : 'auto';
     container.innerHTML = '';
     container.appendChild(canvasEl);
-
-    const handleContextLost = (e: Event) => {
-      e.preventDefault();
-      setContextLost(true);
-    };
-    const handleContextRestored = () => {
-      setContextLost(false);
-    };
-    canvasEl.addEventListener('webglcontextlost', handleContextLost);
-    canvasEl.addEventListener('webglcontextrestored', handleContextRestored);
 
     // 2. Escena, niebla atmosférica y entorno de reflexión PBR
     const scene = new THREE.Scene();
@@ -399,6 +435,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    neuralGraphicsCore.memoryManager.trackTexture(envTexture, 'master3d-env');
     scene.environment = envTexture;
     scene.environmentIntensity = 0.82;
     pmremGenerator.dispose();
@@ -429,8 +466,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
     const keyLight = new THREE.DirectionalLight('#fff1dc', 2.35);
     keyLight.position.set(4.5, 7.6, 5.2);
-    keyLight.castShadow = !isSoftwareGl;
-    const shadowSize = isMobile ? 512 : 1024;
+    keyLight.castShadow = initialCfg.shadowsEnabled;
+    const shadowSize = Math.min(initialCfg.shadowMapSize, isMobile ? 1024 : 2048);
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 22;
@@ -441,16 +478,20 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     rimLight.position.set(-5.2, 3.4, -4.4);
     scene.add(rimLight);
 
+    let keySoftbox: THREE.RectAreaLight | null = null;
+    let rimSoftbox: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const keySoftbox = new THREE.RectAreaLight('#fff2de', 3.4, 5.4, 3.2);
+      keySoftbox = new THREE.RectAreaLight('#fff2de', 3.4, 5.4, 3.2);
       keySoftbox.position.set(2.9, 4.6, 3.5);
       keySoftbox.lookAt(0, 0.35, 0);
+      keySoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(keySoftbox);
 
-      const rimSoftbox = new THREE.RectAreaLight('#38bdf8', 2.4, 4.6, 2.8);
+      rimSoftbox = new THREE.RectAreaLight('#38bdf8', 2.4, 4.6, 2.8);
       rimSoftbox.position.set(-3.9, 2.5, -3.3);
       rimSoftbox.lookAt(0, 0.25, 0);
+      rimSoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(rimSoftbox);
     }
 
@@ -537,14 +578,20 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         worldArenaRadius: arenaRadiusRef.current,
         worldExpansionTier: worldExpansionTier ?? ecosystemRef.current?.worldExpansionTier,
         defenseSystems: defenseSystemsRef.current,
+        worldGraphics: {
+          particleDensity: initialCfg.particleDensity,
+          detailLevel: initialCfg.envDetailLevel,
+          volumetricsEnabled: initialCfg.volumetricsEnabled,
+          artisticStyle: initialCoreSnap.preferences.artisticStyle,
+        },
       }
     );
     initialWorldRig.root.position.y = 0.36;
     worldRigRef.current = initialWorldRig;
     scene.add(initialWorldRig.root);
 
-    // 5. Partículas bio-lumiscentes / esporas atmosféricas en 3D
-    const sporeCount = isMobile ? 65 : 180;
+    // 5. Partículas bio-lumiscentes / esporas atmosféricas en 3D con drawRange adaptativo
+    const sporeCount = isMobile ? 84 : 180;
     const sporeGeo = new THREE.BufferGeometry();
     const sporePos = new Float32Array(sporeCount * 3);
     const sporeSpeeds = new Float32Array(sporeCount);
@@ -557,6 +604,8 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       sporePhases[i] = Math.random() * Math.PI * 2;
     }
     sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
+    let activeSporeCount = Math.max(16, Math.min(sporeCount, Math.round(sporeCount * initialCfg.particleDensity)));
+    sporeGeo.setDrawRange(0, activeSporeCount);
     const sporeTex = createSoftSporeSpriteTexture();
     const sporeMat = new THREE.PointsMaterial({
       color: stateRef.current.accentGlowColor,
@@ -581,9 +630,13 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     bioLight.position.set(0, 0.45, 0.65);
     creatureLivingAnchor.add(bioLight);
 
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), initialCfg.maxAnisotropy);
     const proceduralRig = buildRealistHomunculusRig(
-      toVisualState(stateRef.current, 0, 0),
+      toVisualState(stateRef.current, 0, 0, null, {
+        artisticStyle: initialCoreSnap.preferences.artisticStyle,
+        textureSize: initialCfg.textureSize,
+        lowDetailMode: initialCfg.envDetailLevel === 'low',
+      }),
       maxAniso
     );
     proceduralRigRef.current = proceduralRig;
@@ -607,60 +660,113 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       foodOrbs.push({ mesh: orb, vel: new THREE.Vector3(0, 0.45, 0) });
     };
 
-    // 8. Carga reactiva de modelos GLB sin reiniciar el contexto WebGL
-    const gltfLoader = new GLTFLoader();
+    // 8. Carga reactiva de modelos .GLB o Sketchfab (JSZip + LoadingManager) sin reiniciar el contexto WebGL
     let customModelGroup: THREE.Group | null = null;
     let customMixer: THREE.AnimationMixer | null = null;
-    let activeGlbUrl: string | undefined;
+    let activeModelKey = '';
+    let lastMutationTier = -1;
+    let lastMutationAccent = '';
 
-    const syncCustomGlb = async (url?: string) => {
-      if (url === activeGlbUrl) return;
-      activeGlbUrl = url;
+    const updateBloomForExternalModel = () => {
+      if (!bloomPass) return;
+      const bloomCfg = computeEffectiveBloomConfig(
+        activeConfig.bloomStrength,
+        Boolean(customModelGroup)
+      );
+      bloomPass.enabled =
+        activeConfig.postProcessingEnabled &&
+        activeConfig.bloomEnabled &&
+        activeStyle !== 'retro_ps1';
+      bloomPass.strength = bloomCfg.strength;
+      bloomPass.threshold = bloomCfg.threshold;
+      bloomPass.radius = bloomCfg.radius;
+    };
+
+    const computeExternalModelKey = (
+      customUrl?: string,
+      sketchfabModel?: LoadedSketchfabEvolutionModel | null
+    ): string =>
+      customUrl
+        ? `glb:${customUrl}`
+        : sketchfabModel
+          ? `sketchfab:${sketchfabModel.uid}:${sketchfabModel.archive.rootObjectUrl}`
+          : '';
+
+    const syncExternalModel = async (
+      customUrl?: string,
+      sketchfabModel?: LoadedSketchfabEvolutionModel | null
+    ) => {
+      const nextKey = computeExternalModelKey(customUrl, sketchfabModel);
+      if (nextKey === activeModelKey) return;
+      activeModelKey = nextKey;
       setGlbError(null);
+
       if (customModelGroup) {
         creatureLivingAnchor.remove(customModelGroup);
         disposeObjectSubtree(customModelGroup);
         customModelGroup = null;
       }
+      storedMeshesRef.current = [];
       customMixer = null;
       proceduralRig.root.visible = true;
+      updateBloomForExternalModel();
 
-      if (!url) return;
+      if (!nextKey) return;
+
+      const isSketchfab = !customUrl && Boolean(sketchfabModel);
+      const targetUrl = customUrl || sketchfabModel?.archive.rootObjectUrl;
+      if (!targetUrl) return;
+
       try {
-        const gltf = await gltfLoader.loadAsync(url);
-        if (disposed || activeGlbUrl !== url) {
+        const loader = isSketchfab && sketchfabModel
+          ? new GLTFLoader(sketchfabModel.archive.createLoadingManager())
+          : new GLTFLoader();
+        const gltf = await loader.loadAsync(targetUrl);
+        if (disposed || activeModelKey !== nextKey) {
           disposeObjectSubtree(gltf.scene);
           return;
         }
+
         const model = gltf.scene;
-        model.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
-            child.castShadow = true;
-            child.receiveShadow = true;
-          }
-        });
-        const box = new THREE.Box3().setFromObject(model);
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
-        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-        model.position.sub(center);
-        model.scale.setScalar(2.0 / maxDim);
+        const { storedMeshes } = collectAndNormalizeLoadedModel(model, 2.15, 0.14);
+        storedMeshesRef.current = storedMeshes;
 
         const wrapper = new THREE.Group();
         wrapper.add(model);
         customModelGroup = wrapper;
+
+        const currentSnap = stateRef.current;
+        const mTier = currentSnap.mutationTier ?? Math.max(0, currentSnap.level - 1);
+        applyMutationToStoredMeshes(wrapper, storedMeshes, {
+          mutationLevel: mTier,
+          accentHex: currentSnap.accentGlowColor,
+          seed: sketchfabModel?.mutationSeed ?? currentSnap.seed,
+        });
+        lastMutationTier = mTier;
+        lastMutationAccent = currentSnap.accentGlowColor;
+
         if (gltf.animations.length > 0) {
           customMixer = new THREE.AnimationMixer(model);
           gltf.animations.forEach((clip) => {
             customMixer?.clipAction(clip).play();
           });
         }
+
+        // Replace glowing procedural sphere/core and soften bloom so textures & silhouette stay sharp
         proceduralRig.root.visible = false;
         creatureLivingAnchor.add(wrapper);
+        updateBloomForExternalModel();
       } catch {
         if (!disposed) {
-          setGlbError('No se pudo cargar el modelo .glb local; usando morfología procedural.');
+          storedMeshesRef.current = [];
+          customModelGroup = null;
           proceduralRig.root.visible = true;
+          updateBloomForExternalModel();
+          if (isSketchfab) {
+            onSketchfabLoadFailedRef.current?.();
+          } else {
+            setGlbError('No se pudo cargar el modelo .glb local; usando morfología procedural.');
+          }
         }
       }
     };
@@ -732,26 +838,109 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     canvasEl.addEventListener('pointerdown', onPointerDown);
     canvasEl.addEventListener('pointerup', onPointerUp);
 
-    // 10. Post-procesado fílmico Unreal Bloom + Vignette / CA Shader
+    // 10. Post-procesado fílmico + Reconstrucción Espacial y Estilos Artísticos
     let composer: EffectComposer | null = null;
     let bloomPass: UnrealBloomPass | null = null;
     let vignettePass: ShaderPass | null = null;
+    let spatialPass: ShaderPass | null = null;
     if (!isSoftwareGl) {
       composer = new EffectComposer(renderer);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      composer.setSize(width, height);
+      composer.setPixelRatio(initialDpr);
+      composer.setSize(
+        Math.max(160, Math.round(width * initialCfg.resolutionScale)),
+        Math.max(160, Math.round(height * initialCfg.resolutionScale))
+      );
       composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.36, 0.52, 0.78);
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        initialCfg.bloomStrength,
+        0.52,
+        0.78
+      );
+      bloomPass.enabled = initialCfg.postProcessingEnabled && initialCfg.bloomEnabled;
       composer.addPass(bloomPass);
       vignettePass = new ShaderPass(FilmicVignetteShader);
+      vignettePass.enabled = initialCfg.postProcessingEnabled && initialCfg.vignetteEnabled;
       composer.addPass(vignettePass);
+      spatialPass = new ShaderPass(SpatialReconstructionShader);
+      spatialPass.uniforms.uResolution.value.set(
+        Math.max(160, Math.round(width * initialCfg.resolutionScale * initialDpr)),
+        Math.max(160, Math.round(height * initialCfg.resolutionScale * initialDpr))
+      );
+      spatialPass.uniforms.uSharpen.value =
+        initialCfg.reconstructionMode === 'spatial_sharpen' ? initialCfg.sharpenAmount : 0;
+      spatialPass.uniforms.uStyleMode.value = styleModeToInt(
+        initialCoreSnap.preferences.artisticStyle
+      );
+      composer.addPass(spatialPass);
       composer.addPass(new OutputPass());
       renderer.compile(scene, camera);
     }
 
     let resizeRaf = 0;
+    let disposed = false;
+    let frameId = 0;
     let lastW = width;
     let lastH = height;
+    const clock = new THREE.Clock();
+    let activeConfig: GraphicsQualityConfig = initialCfg;
+    let activeStyle: ArtisticStyleMode = initialCoreSnap.preferences.artisticStyle;
+
+    const applyQualityToPipeline = (cfg: GraphicsQualityConfig, style: ArtisticStyleMode) => {
+      activeConfig = cfg;
+      activeStyle = style;
+      const dpr = Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
+      const scaledW = Math.max(160, Math.round(lastW * cfg.resolutionScale));
+      const scaledH = Math.max(160, Math.round(lastH * cfg.resolutionScale));
+      neuralGraphicsCore.updateInternalResolution(lastW, lastH);
+
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(scaledW, scaledH, false);
+      renderer.shadowMap.enabled = cfg.shadowsEnabled;
+      keyLight.castShadow = cfg.shadowsEnabled;
+      renderer.toneMappingExposure = style === 'stylized_next_gen' ? 1.18 : 1.1;
+      canvasEl.style.imageRendering = style === 'retro_ps1' ? 'pixelated' : 'auto';
+
+      if (keySoftbox) keySoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
+      if (rimSoftbox) rimSoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
+      volumetricBeam.visible = cfg.volumetricsEnabled && style !== 'retro_ps1';
+
+      activeSporeCount = Math.max(
+        16,
+        Math.min(sporeCount, Math.round(sporeCount * cfg.particleDensity))
+      );
+      sporeGeo.setDrawRange(0, activeSporeCount);
+
+      if (composer) {
+        composer.setPixelRatio(dpr);
+        composer.setSize(scaledW, scaledH);
+      }
+      if (bloomPass) {
+        const bloomCfg = computeEffectiveBloomConfig(cfg.bloomStrength, Boolean(customModelGroup));
+        bloomPass.enabled = cfg.postProcessingEnabled && cfg.bloomEnabled && style !== 'retro_ps1';
+        bloomPass.strength = bloomCfg.strength;
+        bloomPass.threshold = bloomCfg.threshold;
+        bloomPass.radius = bloomCfg.radius;
+        bloomPass.resolution.set(scaledW, scaledH);
+      }
+      if (vignettePass) {
+        vignettePass.enabled = cfg.postProcessingEnabled && cfg.vignetteEnabled && style !== 'retro_ps1';
+      }
+      if (spatialPass) {
+        spatialPass.uniforms.uResolution.value.set(scaledW * dpr, scaledH * dpr);
+        spatialPass.uniforms.uSharpen.value =
+          cfg.reconstructionMode === 'spatial_sharpen' && style !== 'retro_ps1'
+            ? cfg.sharpenAmount
+            : 0;
+        spatialPass.uniforms.uStyleMode.value = styleModeToInt(style);
+      }
+    };
+
+    const unsubscribeGraphics = neuralGraphicsCore.subscribe((snap) => {
+      if (disposed) return;
+      applyQualityToPipeline(snap.effectiveConfig, snap.preferences.artisticStyle);
+    });
+
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
@@ -765,25 +954,47 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         if (disposed) return;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h, false);
-        composer?.setSize(w, h);
-        bloomPass?.resolution.set(w, h);
+        applyQualityToPipeline(activeConfig, activeStyle);
       });
     });
     ro.observe(container);
 
-    let disposed = false;
-    let isPaused = false;
-    let frameId = 0;
-    const clock = new THREE.Clock();
-
-    const handleVisibility = () => {
-      isPaused = document.hidden;
-      if (!isPaused) clock.getDelta();
+    const scheduleNextFrame = () => {
+      if (disposed || lifecycleManager.isSuspended()) return;
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+
+    const lifecycleManager = new GraphicsLifecycleManager({
+      onPause: () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        neuralGraphicsCore.setPaused(true);
+      },
+      onResume: () => {
+        neuralGraphicsCore.setPaused(false);
+        clock.getDelta();
+        scheduleNextFrame();
+      },
+      onContextLost: () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        neuralGraphicsCore.recordContextLoss();
+        setContextLost(true);
+      },
+      onContextRestored: () => {
+        setContextLost(false);
+        clock.getDelta();
+        scheduleNextFrame();
+      },
+    });
+    lifecycleManager.attach(canvasEl);
 
     function afterDraw(cb: () => void) {
+      if (disposed || lifecycleManager.isSuspended()) return;
       const gl = renderer.getContext() as WebGL2RenderingContext | null;
       if (!gl || typeof gl.fenceSync !== 'function') {
         frameId = window.setTimeout(cb, 80);
@@ -796,7 +1007,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       }
       gl.flush();
       const poll = () => {
-        if (disposed) return;
+        if (disposed || lifecycleManager.isSuspended()) {
+          try {
+            gl.deleteSync(sync);
+          } catch {}
+          return;
+        }
         const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (status === gl.UNSIGNALED) {
           frameId = window.setTimeout(poll, 5);
@@ -812,20 +1028,17 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
 
     let lastMindEmitAt = 0;
 
-    // Bucle principal de animación a 60 FPS con física orgánica integrada
+    // Bucle principal de animación supervisado por Adaptive Quality Intelligence
     function tick() {
-      if (disposed) return;
-      if (isPaused) {
-        frameId = requestAnimationFrame(tick);
-        return;
-      }
+      if (disposed || lifecycleManager.isSuspended()) return;
 
+      const frameStartMs = performance.now();
       const delta = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.getElapsedTime();
       const current = stateRef.current;
 
-      if (current.customGlbUrl !== activeGlbUrl) {
-        void syncCustomGlb(current.customGlbUrl);
+      if (computeExternalModelKey(current.customGlbUrl, current.sketchfabModel) !== activeModelKey) {
+        void syncExternalModel(current.customGlbUrl, current.sketchfabModel);
       }
 
       // 1. Simulación de dinámica de atracción de orbes de biomasa
@@ -934,35 +1147,63 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         baseScale * breathScaleXZ
       );
 
-      // Micro-balanceo pendular orgánico (sway)
+      // Micro-balanceo pendular orgánico (sway sin asignaciones temporales)
       const swayRoll = Math.sin(elapsed * (breathFreq * 0.5)) * 0.028 + (Math.sin(elapsed * 9.2) * touchJoltWobble * 0.1);
       const swayPitch = Math.cos(elapsed * (breathFreq * 0.5)) * 0.02;
-      _pitchRollQuat.setFromEuler(new THREE.Euler(swayPitch, 0, swayRoll, 'XYZ'));
+      _tmpEuler.set(swayPitch, 0, swayRoll, 'XYZ');
+      _pitchRollQuat.setFromEuler(_tmpEuler);
       creatureLivingAnchor.quaternion.copy(_pitchRollQuat);
 
-      // 4. Bioluminiscencia reactiva y pulsátil
+      // 4. Bioluminiscencia reactiva y pulsátil (más sutil cuando hay modelo Sketchfab/GLTF para no quemar texturas)
       const speakEnergy = current.isSpeaking ? 0.5 + 0.5 * Math.sin(elapsed * 8.2) : 0;
+      const hasExternal = Boolean(customModelGroup);
       _colorAccent.set(current.accentGlowColor);
       bioLight.color.copy(_colorAccent);
       ringMat.color.copy(_colorAccent);
       orbMat.emissive.copy(_colorAccent);
-      bioLight.intensity =
-        1.2 +
-        heartBeat * 0.55 +
-        feedPulseRef.current * 2.2 +
-        mindSnap.bioluminescenceBoost * 0.6 +
-        speakEnergy * 0.9;
+      bioLight.intensity = hasExternal
+        ? 0.55 + heartBeat * 0.2 + feedPulseRef.current * 0.65 + speakEnergy * 0.3
+        : 1.2 +
+          heartBeat * 0.55 +
+          feedPulseRef.current * 2.2 +
+          mindSnap.bioluminescenceBoost * 0.6 +
+          speakEnergy * 0.9;
       rimLight.color.copy(_colorAccent);
-      rimLight.intensity = 1.25 + speakEnergy * 0.65;
+      rimLight.intensity = hasExternal
+        ? 0.92 + speakEnergy * 0.35
+        : 1.25 + speakEnergy * 0.65;
 
       // Haz volumétrico que fluctúa con el pulso bio-luminescente
-      beamMat.opacity = 0.08 + Math.sin(elapsed * 0.45) * 0.03 + feedPulseRef.current * 0.04;
+      beamMat.opacity = hasExternal
+        ? 0.035 + Math.sin(elapsed * 0.45) * 0.012 + feedPulseRef.current * 0.015
+        : 0.08 + Math.sin(elapsed * 0.45) * 0.03 + feedPulseRef.current * 0.04;
       volumetricBeam.rotation.y = elapsed * 0.03;
 
       if (customModelGroup) {
+        const nextTier = current.mutationTier ?? Math.max(0, current.level - 1);
+        if (
+          nextTier !== lastMutationTier ||
+          current.accentGlowColor !== lastMutationAccent
+        ) {
+          applyMutationToStoredMeshes(customModelGroup, storedMeshesRef.current, {
+            mutationLevel: nextTier,
+            accentHex: current.accentGlowColor,
+            seed: current.sketchfabModel?.mutationSeed ?? current.seed,
+          });
+          lastMutationTier = nextTier;
+          lastMutationAccent = current.accentGlowColor;
+        }
         customMixer?.update(delta);
       } else {
-        proceduralRig.update(elapsed, delta, toVisualState(current, activeGazeX, activeGazeY, mindSnap));
+        proceduralRig.update(
+          elapsed,
+          delta,
+          toVisualState(current, activeGazeX, activeGazeY, mindSnap, {
+            artisticStyle: activeStyle,
+            textureSize: activeConfig.textureSize,
+            lowDetailMode: activeConfig.envDetailLevel === 'low',
+          })
+        );
       }
 
       // 5. Desplazamiento orgánico suave (cinemática amortiguada)
@@ -1022,9 +1263,9 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         );
       }
 
-      // 6. Esporas bio-lumiscentes con movimiento Browniano y centelleo armónico
+      // 6. Esporas bio-lumiscentes con movimiento Browniano escalado por calidad adaptativa
       const positions = sporeGeo.attributes.position.array as Float32Array;
-      for (let i = 0; i < sporeCount; i++) {
+      for (let i = 0; i < activeSporeCount; i++) {
         const idx = i * 3;
         const phase = sporePhases[i];
         positions[idx] += Math.sin(elapsed * 0.6 + phase) * 0.004;
@@ -1045,18 +1286,32 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         if (controls.target.distanceTo(_camGoal) > 0.012) {
           controls.target.lerp(_camGoal, 1 - Math.exp(-1.8 * delta));
         }
+        if (camera.position.distanceTo(_presetTargetPos) > 0.02) {
+          camera.position.lerp(_presetTargetPos, 1 - Math.exp(-3.2 * delta));
+        }
       }
       controls.update();
 
-      if (vignettePass) {
+      if (vignettePass && vignettePass.enabled) {
         vignettePass.uniforms.uTime.value = elapsed;
       }
+      if (spatialPass) {
+        spatialPass.uniforms.uTime.value = elapsed;
+      }
 
-      if (composer) composer.render();
-      else renderer.render(scene, camera);
+      if (composer && activeConfig.postProcessingEnabled) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      const frameElapsedMs = Math.max(delta * 1000, performance.now() - frameStartMs);
+      const evalResult = neuralGraphicsCore.recordFrameAndEvaluate(frameElapsedMs, lastW, lastH);
+      if (evalResult.changed) {
+        applyQualityToPipeline(evalResult.effectiveConfig, activeStyle);
+      }
+
+      scheduleNextFrame();
     }
 
     tick();
@@ -1065,16 +1320,15 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       disposed = true;
       initialWorldSigRef.current = null;
       sceneRef.current = null;
+      unsubscribeGraphics();
+      lifecycleManager.dispose();
       cancelAnimationFrame(frameId);
       cancelAnimationFrame(resizeRaf);
       clearTimeout(frameId);
       ro.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibility);
       canvasEl.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       canvasEl.removeEventListener('pointerup', onPointerUp);
-      canvasEl.removeEventListener('webglcontextlost', handleContextLost);
-      canvasEl.removeEventListener('webglcontextrestored', handleContextRestored);
       controls.dispose();
       foodOrbs.forEach((orb) => scene.remove(orb.mesh));
       orbGeo.dispose();
@@ -1082,6 +1336,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       if (customModelGroup) {
         disposeObjectSubtree(customModelGroup);
       }
+      storedMeshesRef.current = [];
       disposeWorldEnvironmentRig(worldRigRef.current, scene);
       worldRigRef.current = null;
       proceduralRig.dispose();
@@ -1101,7 +1356,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
       contactGeo.dispose();
       contactMat.dispose();
       contactTex.dispose();
-      envTexture.dispose();
+      neuralGraphicsCore.memoryManager.releaseTexture(envTexture);
       composer?.dispose();
       renderer.dispose();
       if (canvasEl.parentElement === container) {
@@ -1138,6 +1393,7 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
     initialWorldSigRef.current = worldSignature;
 
     disposeWorldEnvironmentRig(worldRigRef.current, scene);
+    const gfxSnap = neuralGraphicsCore.getSnapshot();
     const nextWorldRig = buildWorldEnvironmentRig(
       worldNodes,
       offspring,
@@ -1150,6 +1406,12 @@ export const HomunculusMaster3D: React.FC<HomunculusMaster3DProps> = ({
         worldArenaRadius,
         worldExpansionTier,
         defenseSystems,
+        worldGraphics: {
+          particleDensity: gfxSnap.effectiveConfig.particleDensity,
+          detailLevel: gfxSnap.effectiveConfig.envDetailLevel,
+          volumetricsEnabled: gfxSnap.effectiveConfig.volumetricsEnabled,
+          artisticStyle: gfxSnap.preferences.artisticStyle,
+        },
       }
     );
     nextWorldRig.root.position.y = 0.36;

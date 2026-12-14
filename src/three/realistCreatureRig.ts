@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ArtisticStyleMode } from '../graphics/GraphicsProfileManager';
 import {
   resolveBiologicalPattern,
   type BiologicalPattern,
@@ -52,6 +53,9 @@ export interface CreatureVisualState {
   translucency?: number;
   mimicryFactor?: number;
   mindStress?: number;
+  artisticStyle?: ArtisticStyleMode;
+  textureSize?: 256 | 512 | 1024;
+  lowDetailMode?: boolean;
 }
 
 export interface BuiltCreatureRig {
@@ -296,7 +300,7 @@ export function buildRealistHomunculusRig(
   const extraMaterials: THREE.Material[] = [];
   const extraTextures: THREE.Texture[] = [];
 
-  let skinKey = `${initial.seed}-${initial.pattern}-${initial.primaryColor}-${initial.secondaryColor}-${initial.accentGlowColor}`;
+  let skinKey = `${initial.seed}-${initial.pattern}-${initial.primaryColor}-${initial.secondaryColor}-${initial.accentGlowColor}-${initial.textureSize ?? 512}-${initial.artisticStyle ?? 'cinematic_realism'}`;
   let irisColorKey = `${initial.accentGlowColor}-${initial.secondaryColor}`;
 
   const pbrSkin = createFullPbrShaderMaterial({
@@ -306,6 +310,8 @@ export function buildRealistHomunculusRig(
     secondaryColor: initial.secondaryColor,
     accentColor: initial.accentGlowColor,
     maxAnisotropy,
+    textureSize: initial.textureSize,
+    artisticStyle: initial.artisticStyle,
   });
   const fleshMaterial = pbrSkin.material;
 
@@ -548,6 +554,8 @@ export function buildRealistHomunculusRig(
   let smoothScale = THREE.MathUtils.clamp(initial.bodyScale || 1, 0.65, 2.15);
   let smoothBlink = 0;
 
+  let deformFrameCounter = 0;
+
   function deformOrganicMesh(
     mesh: THREE.Mesh,
     time: number,
@@ -555,7 +563,8 @@ export function buildRealistHomunculusRig(
     stretchZ: number,
     stretchY: number,
     alveolarExpand: number,
-    cardiacPulse: number
+    cardiacPulse: number,
+    recomputeNormals: boolean
   ): void {
     const attr = mesh.geometry.attributes.position as THREE.BufferAttribute;
     const base = mesh.geometry.userData.basePositions as Float32Array;
@@ -576,7 +585,9 @@ export function buildRealistHomunculusRig(
       attr.setXYZ(i, bx * factor, by * (1 + wave * amp) * stretchY, bz * factor * stretchZ);
     }
     attr.needsUpdate = true;
-    mesh.geometry.computeVertexNormals();
+    if (recomputeNormals) {
+      mesh.geometry.computeVertexNormals();
+    }
   }
 
   function triggerFeedPulse(intensity = 1.0): void {
@@ -595,7 +606,7 @@ export function buildRealistHomunculusRig(
       irisTex = nextIris;
     }
 
-    const nextKey = `${state.seed}-${state.pattern}-${state.primaryColor}-${state.secondaryColor}-${state.accentGlowColor}`;
+    const nextKey = `${state.seed}-${state.pattern}-${state.primaryColor}-${state.secondaryColor}-${state.accentGlowColor}-${state.textureSize ?? 512}-${state.artisticStyle ?? 'cinematic_realism'}`;
     if (nextKey === skinKey) return;
     skinKey = nextKey;
     pbrSkin.updateMaps({
@@ -605,12 +616,15 @@ export function buildRealistHomunculusRig(
       secondaryColor: state.secondaryColor,
       accentColor: state.accentGlowColor,
       maxAnisotropy: aniso,
+      textureSize: state.textureSize,
+      artisticStyle: state.artisticStyle,
     });
   }
 
   function update(elapsed: number, delta: number, state: CreatureVisualState): void {
     const dt = Math.min(0.08, Math.max(0.001, delta));
     feedPulse = Math.max(0, feedPulse - dt * 1.35);
+    deformFrameCounter += 1;
 
     updateSkin(state);
 
@@ -674,6 +688,7 @@ export function buildRealistHomunculusRig(
       bioluminescence: bioFactor,
       translucency: state.translucency ?? 0.45,
       mimicryFactor: state.mimicryFactor ?? 0,
+      artisticStyle: state.artisticStyle,
     });
 
     irisMaterial.emissiveIntensity = 0.55 + speakFactor * 0.65 + feedPulse * 0.55 + heartPulse * 0.25;
@@ -709,6 +724,7 @@ export function buildRealistHomunculusRig(
       feedPulse * 0.055 +
       (state.behaviorMode === 'feed' ? 0.025 : 0);
 
+    const recomputeNormals = !state.lowDetailMode || deformFrameCounter % 3 === 0;
     deformOrganicMesh(
       torsoMesh,
       elapsed,
@@ -716,7 +732,8 @@ export function buildRealistHomunculusRig(
       smoothStretchZ,
       smoothStretchY,
       alveolarExpand,
-      heartPulse
+      heartPulse,
+      recomputeNormals
     );
     deformOrganicMesh(
       headMesh,
@@ -725,7 +742,8 @@ export function buildRealistHomunculusRig(
       1.15,
       1.0 + speakFactor * 0.15,
       alveolarExpand * 0.25,
-      heartPulse * 0.35
+      heartPulse * 0.35,
+      recomputeNormals
     );
 
     for (let d = 0; d < dorsalPlates.length; d++) {

@@ -8,6 +8,12 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GraphicsLifecycleManager } from '../graphics/GraphicsLifecycleManager';
+import {
+  neuralGraphicsCore,
+  SpatialReconstructionShader,
+} from '../graphics/NeuralGraphicsCore';
+import type { ArtisticStyleMode, GraphicsQualityConfig } from '../graphics/GraphicsProfileManager';
 import { buildHomunculusRig, disposeHomunculusRig, type HomunculusRig } from '../three/creatureBuilder';
 import {
   buildCreatureVisualState,
@@ -25,6 +31,7 @@ import {
   type CreatureArchetype,
   type Homunculus3DState,
 } from './HomunculusMaster3D';
+import type { LoadedSketchfabEvolutionModel } from '../services/sketchfabService';
 import {
   AutonomousCreatureMind,
   buildSensoryInputFromWorld,
@@ -61,12 +68,15 @@ interface HomunculusCanvasProps {
   isMuted?: boolean;
   renderMode?: 'anatomical' | 'organic' | 'arena';
   customGlbUrl?: string | null;
+  sketchfabModel?: LoadedSketchfabEvolutionModel | null;
+  mutationTier?: number;
   inLimbo?: boolean;
   isResting?: boolean;
   isSpeaking?: boolean;
   externalGaze?: { x: number; y: number } | null;
   onCreatureTap?: () => void;
   onMindSnapshot?: (snap: AutonomousMindSnapshot) => void;
+  onSketchfabLoadFailed?: () => void;
   className?: string;
   compact?: boolean;
   cameraPreset?: 'front' | 'orbit' | 'top' | 'close' | 'world';
@@ -82,19 +92,10 @@ const _targetCam = new THREE.Vector3();
 const _bgColor = new THREE.Color('#07080C');
 const _tintColor = new THREE.Color();
 
-function detectSoftwareWebGL(): boolean {
-  try {
-    const probeCanvas = document.createElement('canvas');
-    const gl = probeCanvas.getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
+function styleModeToInt(style: ArtisticStyleMode): number {
+  if (style === 'retro_ps1') return 1;
+  if (style === 'stylized_next_gen') return 2;
+  return 0;
 }
 
 function createContactShadowTexture(valence: number): THREE.CanvasTexture {
@@ -144,7 +145,7 @@ const CanvasVignetteShader = {
 };
 
 export function HomunculusCanvas(props: HomunculusCanvasProps) {
-  if (props.renderMode === 'arena' || props.customGlbUrl) {
+  if (props.renderMode === 'arena' || props.customGlbUrl || props.sketchfabModel) {
     const visual = buildCreatureVisualState({
       morphology: props.morphology,
       stage: props.stage,
@@ -175,6 +176,8 @@ export function HomunculusCanvas(props: HomunculusCanvasProps) {
       isSpeaking: visual.isSpeaking,
       isMuted: visual.isMuted,
       customGlbUrl: props.customGlbUrl || undefined,
+      sketchfabModel: props.sketchfabModel || null,
+      mutationTier: props.mutationTier,
     };
     return (
       <HomunculusMaster3D
@@ -191,8 +194,10 @@ export function HomunculusCanvas(props: HomunculusCanvasProps) {
         inLimbo={props.inLimbo}
         isResting={props.isResting}
         externalGaze={props.externalGaze}
+        cameraPreset={props.cameraPreset}
         onCreatureTap={props.onCreatureTap}
         onMindSnapshot={props.onMindSnapshot}
+        onSketchfabLoadFailed={props.onSketchfabLoadFailed}
         className={props.className}
       />
     );
@@ -372,10 +377,14 @@ function ProceduralHomunculusCanvas({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = detectSoftwareWebGL();
+    const initialSnap = neuralGraphicsCore.getSnapshot();
+    const initialCfg = initialSnap.effectiveConfig;
+    const isSoftwareGl =
+      initialSnap.capabilities.isSoftwareRenderer || !initialSnap.capabilities.webgl2Supported;
     const width = Math.max(240, container.clientWidth);
     const height = Math.max(240, container.clientHeight);
-    const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || width < 768;
+    const isMobile = initialSnap.capabilities.isMobileViewport;
+    neuralGraphicsCore.updateInternalResolution(width, height);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#07080C');
@@ -387,16 +396,22 @@ function ProceduralHomunculusCanvas({
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: initialCfg.antialias && !isSoftwareGl,
       powerPreference: 'high-performance',
       stencil: false,
     });
+    const initialDpr = Math.min(window.devicePixelRatio || 1, initialCfg.maxPixelRatio);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height, false);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.toneMappingExposure =
+      initialSnap.preferences.artisticStyle === 'stylized_next_gen' ? 1.24 : 1.18;
+    renderer.setPixelRatio(initialDpr);
+    renderer.setSize(
+      Math.max(160, Math.round(width * initialCfg.resolutionScale)),
+      Math.max(160, Math.round(height * initialCfg.resolutionScale)),
+      false
+    );
+    renderer.shadowMap.enabled = initialCfg.shadowsEnabled;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     rendererRef.current = renderer;
 
@@ -405,18 +420,13 @@ function ProceduralHomunculusCanvas({
     canvasEl.style.height = '100%';
     canvasEl.style.display = 'block';
     canvasEl.style.touchAction = 'none';
+    canvasEl.style.imageRendering =
+      initialSnap.preferences.artisticStyle === 'retro_ps1' ? 'pixelated' : 'auto';
     container.appendChild(canvasEl);
-
-    const onLost = (e: Event) => {
-      e.preventDefault();
-      setContextLost(true);
-    };
-    const onRestored = () => setContextLost(false);
-    canvasEl.addEventListener('webglcontextlost', onLost);
-    canvasEl.addEventListener('webglcontextrestored', onRestored);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    neuralGraphicsCore.memoryManager.trackTexture(envTex, 'canvas-env');
     scene.environment = envTex;
     pmrem.dispose();
 
@@ -425,8 +435,8 @@ function ProceduralHomunculusCanvas({
 
     const keyLight = new THREE.DirectionalLight(0xf6d58e, 2.0);
     keyLight.position.set(3.5, 4.8, 3.8);
-    keyLight.castShadow = !isSoftwareGl;
-    const shadowSize = isMobile ? 512 : 1024;
+    keyLight.castShadow = initialCfg.shadowsEnabled;
+    const shadowSize = Math.min(initialCfg.shadowMapSize, isMobile ? 1024 : 2048);
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 20;
@@ -446,16 +456,20 @@ function ProceduralHomunculusCanvas({
     abyssLight.position.set(2.8, -1.4, -2.5);
     scene.add(abyssLight);
 
+    let keySoftbox: THREE.RectAreaLight | null = null;
+    let rimSoftbox: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const keySoftbox = new THREE.RectAreaLight(0xfff4e2, 3.0, 4.8, 2.8);
+      keySoftbox = new THREE.RectAreaLight(0xfff4e2, 3.0, 4.8, 2.8);
       keySoftbox.position.set(2.6, 4.2, 3.2);
       keySoftbox.lookAt(0, 0.2, 0);
+      keySoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(keySoftbox);
 
-      const rimSoftbox = new THREE.RectAreaLight(0x38bdf8, 2.1, 4.2, 2.5);
+      rimSoftbox = new THREE.RectAreaLight(0x38bdf8, 2.1, 4.2, 2.5);
       rimSoftbox.position.set(-3.4, 2.1, -3.0);
       rimSoftbox.lookAt(0, 0.15, 0);
+      rimSoftbox.visible = initialCfg.softboxesEnabled;
       scene.add(rimSoftbox);
     }
 
@@ -484,8 +498,11 @@ function ProceduralHomunculusCanvas({
     });
     controlsRef.current = controls;
 
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), initialCfg.maxAnisotropy);
     if (renderModeRef.current === 'organic') {
+      visualStateRef.current.artisticStyle = initialSnap.preferences.artisticStyle;
+      visualStateRef.current.textureSize = initialCfg.textureSize;
+      visualStateRef.current.lowDetailMode = initialCfg.envDetailLevel === 'low';
       const initialRealist = buildRealistHomunculusRig(visualStateRef.current, maxAniso);
       realistRigRef.current = initialRealist;
       scene.add(initialRealist.root);
@@ -510,6 +527,12 @@ function ProceduralHomunculusCanvas({
         worldArenaRadius,
         worldExpansionTier,
         defenseSystems,
+        worldGraphics: {
+          particleDensity: initialCfg.particleDensity,
+          detailLevel: initialCfg.envDetailLevel,
+          volumetricsEnabled: initialCfg.volumetricsEnabled,
+          artisticStyle: initialSnap.preferences.artisticStyle,
+        },
       }
     );
     worldRigRef.current = initialWorldRig;
@@ -519,16 +542,40 @@ function ProceduralHomunculusCanvas({
 
     let composer: EffectComposer | null = null;
     let bloomPass: UnrealBloomPass | null = null;
+    let vignettePass: ShaderPass | null = null;
+    let spatialPass: ShaderPass | null = null;
 
     if (!isSoftwareGl) {
       composer = new EffectComposer(renderer);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      composer.setSize(width, height);
+      composer.setPixelRatio(initialDpr);
+      composer.setSize(
+        Math.max(160, Math.round(width * initialCfg.resolutionScale)),
+        Math.max(160, Math.round(height * initialCfg.resolutionScale))
+      );
       composer.addPass(new RenderPass(scene, camera));
 
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.42, 0.52, 0.76);
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        initialCfg.bloomStrength,
+        0.52,
+        0.76
+      );
+      bloomPass.enabled = initialCfg.postProcessingEnabled && initialCfg.bloomEnabled;
       composer.addPass(bloomPass);
-      composer.addPass(new ShaderPass(CanvasVignetteShader));
+      vignettePass = new ShaderPass(CanvasVignetteShader);
+      vignettePass.enabled = initialCfg.postProcessingEnabled && initialCfg.vignetteEnabled;
+      composer.addPass(vignettePass);
+      spatialPass = new ShaderPass(SpatialReconstructionShader);
+      spatialPass.uniforms.uResolution.value.set(
+        Math.max(160, Math.round(width * initialCfg.resolutionScale * initialDpr)),
+        Math.max(160, Math.round(height * initialCfg.resolutionScale * initialDpr))
+      );
+      spatialPass.uniforms.uSharpen.value =
+        initialCfg.reconstructionMode === 'spatial_sharpen' ? initialCfg.sharpenAmount : 0;
+      spatialPass.uniforms.uStyleMode.value = styleModeToInt(
+        initialSnap.preferences.artisticStyle
+      );
+      composer.addPass(spatialPass);
       composer.addPass(new OutputPass());
       renderer.compile(scene, camera);
     }
@@ -567,9 +614,60 @@ function ProceduralHomunculusCanvas({
     canvasEl.addEventListener('pointerdown', onPointerDown);
     canvasEl.addEventListener('pointerup', onPointerUp);
 
+    let disposed = false;
+    let frameId = 0;
     let resizeRafId = 0;
     let lastW = width;
     let lastH = height;
+    const clock = new THREE.Clock();
+    let activeConfig: GraphicsQualityConfig = initialCfg;
+    let activeStyle: ArtisticStyleMode = initialSnap.preferences.artisticStyle;
+
+    const applyQualityToPipeline = (cfg: GraphicsQualityConfig, style: ArtisticStyleMode) => {
+      activeConfig = cfg;
+      activeStyle = style;
+      const dpr = Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio);
+      const scaledW = Math.max(160, Math.round(lastW * cfg.resolutionScale));
+      const scaledH = Math.max(160, Math.round(lastH * cfg.resolutionScale));
+      neuralGraphicsCore.updateInternalResolution(lastW, lastH);
+
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(scaledW, scaledH, false);
+      renderer.shadowMap.enabled = cfg.shadowsEnabled;
+      keyLight.castShadow = cfg.shadowsEnabled;
+      renderer.toneMappingExposure = style === 'stylized_next_gen' ? 1.24 : 1.18;
+      canvasEl.style.imageRendering = style === 'retro_ps1' ? 'pixelated' : 'auto';
+
+      if (keySoftbox) keySoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
+      if (rimSoftbox) rimSoftbox.visible = cfg.softboxesEnabled && style !== 'retro_ps1';
+
+      if (composer) {
+        composer.setPixelRatio(dpr);
+        composer.setSize(scaledW, scaledH);
+      }
+      if (bloomPass) {
+        bloomPass.enabled = cfg.postProcessingEnabled && cfg.bloomEnabled && style !== 'retro_ps1';
+        bloomPass.strength = cfg.bloomStrength;
+        bloomPass.resolution.set(scaledW, scaledH);
+      }
+      if (vignettePass) {
+        vignettePass.enabled = cfg.postProcessingEnabled && cfg.vignetteEnabled && style !== 'retro_ps1';
+      }
+      if (spatialPass) {
+        spatialPass.uniforms.uResolution.value.set(scaledW * dpr, scaledH * dpr);
+        spatialPass.uniforms.uSharpen.value =
+          cfg.reconstructionMode === 'spatial_sharpen' && style !== 'retro_ps1'
+            ? cfg.sharpenAmount
+            : 0;
+        spatialPass.uniforms.uStyleMode.value = styleModeToInt(style);
+      }
+    };
+
+    const unsubscribeGraphics = neuralGraphicsCore.subscribe((snap) => {
+      if (disposed) return;
+      applyQualityToPipeline(snap.effectiveConfig, snap.preferences.artisticStyle);
+    });
+
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
@@ -583,25 +681,47 @@ function ProceduralHomunculusCanvas({
         if (disposed) return;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h, false);
-        if (composer) composer.setSize(w, h);
-        if (bloomPass) bloomPass.resolution.set(w, h);
+        applyQualityToPipeline(activeConfig, activeStyle);
       });
     });
     ro.observe(container);
 
-    let disposed = false;
-    let isPaused = false;
-    let frameId = 0;
-    const clock = new THREE.Clock();
-
-    const handleVisibility = () => {
-      isPaused = document.hidden;
-      if (!isPaused) clock.getDelta();
+    const scheduleNextFrame = () => {
+      if (disposed || lifecycleManager.isSuspended()) return;
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+
+    const lifecycleManager = new GraphicsLifecycleManager({
+      onPause: () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        neuralGraphicsCore.setPaused(true);
+      },
+      onResume: () => {
+        neuralGraphicsCore.setPaused(false);
+        clock.getDelta();
+        scheduleNextFrame();
+      },
+      onContextLost: () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        neuralGraphicsCore.recordContextLoss();
+        setContextLost(true);
+      },
+      onContextRestored: () => {
+        setContextLost(false);
+        clock.getDelta();
+        scheduleNextFrame();
+      },
+    });
+    lifecycleManager.attach(canvasEl);
 
     function afterDraw(cb: () => void) {
+      if (disposed || lifecycleManager.isSuspended()) return;
       const gl = renderer.getContext() as WebGL2RenderingContext | null;
       if (!gl || typeof gl.fenceSync !== 'function') {
         frameId = window.setTimeout(cb, 80);
@@ -614,7 +734,12 @@ function ProceduralHomunculusCanvas({
       }
       gl.flush();
       const poll = () => {
-        if (disposed) return;
+        if (disposed || lifecycleManager.isSuspended()) {
+          try {
+            gl.deleteSync(sync);
+          } catch {}
+          return;
+        }
         const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (status === gl.UNSIGNALED) {
           frameId = window.setTimeout(poll, 5);
@@ -631,11 +756,8 @@ function ProceduralHomunculusCanvas({
     let lastMindEmitAt = 0;
 
     function tick() {
-      if (disposed) return;
-      if (isPaused) {
-        frameId = requestAnimationFrame(tick);
-        return;
-      }
+      if (disposed || lifecycleManager.isSuspended()) return;
+      const frameStartMs = performance.now();
       const delta = Math.min(clock.getDelta(), 0.08);
       const elapsed = clock.getElapsedTime();
       const rig = rigRef.current;
@@ -681,6 +803,9 @@ function ProceduralHomunculusCanvas({
         visualStateRef.current.bioluminescence = mindSnap.bioluminescenceBoost + voicePulse * 0.22;
         visualStateRef.current.mimicryFactor = mindSnap.mimicryFactor;
         visualStateRef.current.mindStress = mindSnap.stress;
+        visualStateRef.current.artisticStyle = activeStyle;
+        visualStateRef.current.textureSize = activeConfig.textureSize;
+        visualStateRef.current.lowDetailMode = activeConfig.envDetailLevel === 'low';
         realistRig.update(elapsed * timeScale, delta, visualStateRef.current);
       } else if (rig) {
         const speakingBoost = isSpeakingRef.current ? 0.35 + Math.abs(Math.sin(elapsed * 9.5)) * 0.45 : 0;
@@ -827,11 +952,19 @@ function ProceduralHomunculusCanvas({
       }
 
       controls.update();
-      if (composer) composer.render();
+      if (spatialPass) {
+        spatialPass.uniforms.uTime.value = elapsed;
+      }
+      if (composer && activeConfig.postProcessingEnabled) composer.render();
       else renderer.render(scene, camera);
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      const frameElapsedMs = Math.max(delta * 1000, performance.now() - frameStartMs);
+      const evalResult = neuralGraphicsCore.recordFrameAndEvaluate(frameElapsedMs, lastW, lastH);
+      if (evalResult.changed) {
+        applyQualityToPipeline(evalResult.effectiveConfig, activeStyle);
+      }
+
+      scheduleNextFrame();
     }
 
     tick();
@@ -839,16 +972,15 @@ function ProceduralHomunculusCanvas({
     return () => {
       disposed = true;
       initialWorldSigRef.current = null;
+      unsubscribeGraphics();
+      lifecycleManager.dispose();
       cancelAnimationFrame(frameId);
       cancelAnimationFrame(resizeRafId);
       clearTimeout(frameId);
       ro.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibility);
       canvasEl.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       canvasEl.removeEventListener('pointerup', onPointerUp);
-      canvasEl.removeEventListener('webglcontextlost', onLost);
-      canvasEl.removeEventListener('webglcontextrestored', onRestored);
       controls.dispose();
       if (composer) composer.dispose();
       disposeHomunculusRig(rigRef.current, scene);
@@ -861,7 +993,7 @@ function ProceduralHomunculusCanvas({
       shadowPlaneGeo.dispose();
       shadowPlaneMat.dispose();
       shadowTex.dispose();
-      envTex.dispose();
+      neuralGraphicsCore.memoryManager.releaseTexture(envTex);
       renderer.dispose();
       if (canvasEl.parentElement === container) {
         container.removeChild(canvasEl);
@@ -934,6 +1066,7 @@ function ProceduralHomunculusCanvas({
     initialWorldSigRef.current = worldSignature;
 
     disposeWorldEnvironmentRig(worldRigRef.current, scene);
+    const gfxSnap = neuralGraphicsCore.getSnapshot();
     const latestColor = worldNodes[0]?.primaryHex || morphology.worldTintHex;
     const nextWorldRig = buildWorldEnvironmentRig(
       worldNodes,
@@ -947,6 +1080,12 @@ function ProceduralHomunculusCanvas({
         worldArenaRadius,
         worldExpansionTier,
         defenseSystems,
+        worldGraphics: {
+          particleDensity: gfxSnap.effectiveConfig.particleDensity,
+          detailLevel: gfxSnap.effectiveConfig.envDetailLevel,
+          volumetricsEnabled: gfxSnap.effectiveConfig.volumetricsEnabled,
+          artisticStyle: gfxSnap.preferences.artisticStyle,
+        },
       }
     );
     worldRigRef.current = nextWorldRig;

@@ -3,10 +3,12 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Compass,
   Cpu,
   Dna,
   Edit3,
   Eye,
+  Globe,
   Maximize2,
   Mic,
   Minimize2,
@@ -14,8 +16,10 @@ import {
   Orbit,
   Radio,
   RotateCcw,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Square,
   Upload,
@@ -23,9 +27,13 @@ import {
   VolumeX,
   Wand2,
   X,
+  ZoomIn,
 } from 'lucide-react';
+import { AdamJensenTrademarkBadge } from './MacSonsFooter';
 import { HomunculusCanvas } from './HomunculusCanvas';
 import { LimboChamberPanel } from './LimboChamberPanel';
+import { NeuralGraphicsControlCenter } from './NeuralGraphicsControlCenter';
+import { neuralGraphicsCore } from '../graphics/NeuralGraphicsCore';
 import {
   TRAIT_METADATA,
   createInitialLevelProgress,
@@ -47,6 +55,10 @@ import {
   computeAcousticMetrics,
   playCreatureDistinctSound,
 } from '../utils/audioAnalyzer';
+import {
+  fetchRandomSketchfabEvolutionModel,
+  type LoadedSketchfabEvolutionModel,
+} from '../services/sketchfabService';
 import { EcosystemWorldPanel } from './EcosystemWorldPanel';
 import {
   EVOLUTIONARY_SKILLS_CATALOG,
@@ -579,10 +591,20 @@ export function HomunculusView({
   const [cameraPreset, setCameraPreset] = useState<'front' | 'orbit' | 'top' | 'close' | 'world'>('front');
   const [renderMode, setRenderMode] = useState<'anatomical' | 'organic' | 'arena'>('anatomical');
   const [customGlbUrl, setCustomGlbUrl] = useState<string | null>(null);
+  const [sketchfabModel, setSketchfabModel] = useState<LoadedSketchfabEvolutionModel | null>(null);
+  const [sketchfabLoading, setSketchfabLoading] = useState(false);
+  const recentSketchfabUidsRef = useRef<string[]>([]);
+  const sketchfabAbortRef = useRef<AbortController | null>(null);
+  const prevEvolutionSigRef = useRef<{
+    stage: string;
+    level: number;
+    bioFormId: string;
+    mutationsCount: number;
+  } | null>(null);
   const glbInputRef = useRef<HTMLInputElement | null>(null);
   const [dockExpanded, setDockExpanded] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [activeSheet, setActiveSheet] = useState<'none' | 'dna' | 'sensors'>('none');
+  const [activeSheet, setActiveSheet] = useState<'none' | 'dna' | 'sensors' | 'graphics'>('none');
   const [tapHint, setTapHint] = useState<string | null>(null);
   const [ecosystemPanelOpen, setEcosystemPanelOpen] = useState(false);
   const [mindSnap, setMindSnap] = useState<AutonomousMindSnapshot | null>(null);
@@ -683,9 +705,12 @@ export function HomunculusView({
   }, []);
 
   useEffect(() => {
+    if (customGlbUrl) {
+      neuralGraphicsCore.memoryManager.trackBlobUrl(customGlbUrl);
+    }
     return () => {
       if (customGlbUrl) {
-        URL.revokeObjectURL(customGlbUrl);
+        neuralGraphicsCore.memoryManager.releaseBlobUrl(customGlbUrl);
       }
     };
   }, [customGlbUrl]);
@@ -1419,6 +1444,104 @@ export function HomunculusView({
     }
   }
 
+  const mutationTier =
+    (creature.dynamicMutations?.length ?? 0) + Math.max(0, levelProgress.level - 1);
+
+  const handleSketchfabLoadFailed = useCallback(() => {
+    setSketchfabModel((prev) => {
+      prev?.archive.cleanup();
+      return null;
+    });
+    showTapHint('Respaldo procedural activo para la morfología 3D.');
+  }, [showTapHint]);
+
+  const triggerSketchfabEvolution = useCallback(
+    async (keywordHint?: string, announce = false) => {
+      if (customGlbUrl) return;
+      sketchfabAbortRef.current?.abort();
+      const controller = new AbortController();
+      sketchfabAbortRef.current = controller;
+      setSketchfabLoading(true);
+      try {
+        const loaded = await fetchRandomSketchfabEvolutionModel({
+          keywordHint,
+          excludeUids: recentSketchfabUidsRef.current,
+          maxFaces: 36000,
+          timeoutMs: 12000,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) {
+          loaded?.archive.cleanup();
+          return;
+        }
+        if (loaded) {
+          recentSketchfabUidsRef.current = [
+            loaded.uid,
+            ...recentSketchfabUidsRef.current.filter((u) => u !== loaded.uid),
+          ].slice(0, 8);
+          setSketchfabModel((prev) => {
+            prev?.archive.cleanup();
+            return loaded;
+          });
+          showTapHint(`Morfología 3D (${loaded.keyword}): ${loaded.name}`);
+        } else if (announce) {
+          showTapHint('Sin conexión 3D externa; usando morfología procedural de respaldo.');
+        }
+      } finally {
+        if (sketchfabAbortRef.current === controller) {
+          setSketchfabLoading(false);
+        }
+      }
+    },
+    [customGlbUrl, showTapHint]
+  );
+
+  useEffect(() => {
+    const cur = {
+      stage: creature.stage,
+      level: levelProgress.level,
+      bioFormId: activeBioForm?.id || 'primordial',
+      mutationsCount: creature.dynamicMutations?.length ?? 0,
+    };
+    const prev = prevEvolutionSigRef.current;
+    if (!prev) {
+      prevEvolutionSigRef.current = cur;
+      return;
+    }
+    prevEvolutionSigRef.current = cur;
+
+    const majorEvolutionChanged =
+      prev.stage !== cur.stage ||
+      prev.level !== cur.level ||
+      prev.bioFormId !== cur.bioFormId;
+    const mutationIncreased = cur.mutationsCount > prev.mutationsCount;
+
+    if (!customGlbUrl && (majorEvolutionChanged || (mutationIncreased && !sketchfabModel))) {
+      const hint = activeBioForm?.commonName || activeBioForm?.scientificName || creature.stage;
+      void triggerSketchfabEvolution(hint, majorEvolutionChanged);
+    }
+  }, [
+    creature.stage,
+    levelProgress.level,
+    activeBioForm?.id,
+    activeBioForm?.commonName,
+    activeBioForm?.scientificName,
+    creature.dynamicMutations?.length,
+    customGlbUrl,
+    sketchfabModel,
+    triggerSketchfabEvolution,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      sketchfabAbortRef.current?.abort();
+      setSketchfabModel((prev) => {
+        prev?.archive.cleanup();
+        return null;
+      });
+    };
+  }, []);
+
   const handleGlbFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1477,36 +1600,36 @@ export function HomunculusView({
         isFullscreen ? 'fixed inset-0 z-50' : ''
       }`}
     >
-      <div className="pointer-events-none absolute top-3.5 left-4 right-4 z-10 flex items-start justify-between gap-4">
-        <div className="pointer-events-auto max-w-lg">
+      <div className="pointer-events-none absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 z-10 flex items-start justify-between gap-3">
+        <div className="pointer-events-auto max-w-md sm:max-w-lg">
           {renamingHud ? (
-            <form onSubmit={handleSaveHudName} className="flex items-center gap-2 mt-1">
+            <form onSubmit={handleSaveHudName} className="flex items-center gap-2 bg-[#080B14]/95 border border-[#D4AF37]/60 rounded-xl p-1.5 shadow-xl">
               <input
                 type="text"
                 value={hudNameDraft}
                 onChange={(e) => setHudNameDraft(e.target.value)}
                 maxLength={60}
                 autoFocus
-                className="min-h-[36px] px-3 rounded-lg bg-[#11131B] border border-[#D4AF37]/60 text-sm text-[#F6F4EF] focus:outline-none"
+                className="min-h-[32px] px-3 rounded-lg bg-[#11131B] border border-white/10 text-xs text-[#F6F4EF] focus:outline-none"
               />
               <button
                 type="submit"
-                className="min-h-[36px] px-3 rounded-lg bg-[#D4AF37] text-[#07080C] text-xs font-semibold"
+                className="min-h-[32px] px-3 rounded-lg bg-[#D4AF37] text-[#07080C] text-xs font-bold"
               >
                 Guardar
               </button>
               <button
                 type="button"
                 onClick={() => setRenamingHud(false)}
-                className="min-h-[36px] px-2.5 rounded-lg bg-[#11131B] border border-white/15 text-xs text-zinc-300"
+                className="min-h-[32px] px-2.5 rounded-lg bg-[#11131B] border border-white/15 text-xs text-zinc-300"
               >
                 Cancelar
               </button>
             </form>
           ) : (
-            <div className="bg-[#090B12]/80 backdrop-blur-md border border-white/15 rounded-2xl px-3.5 py-2.5 shadow-lg space-y-1.5">
+            <div className="bg-[#080B14]/85 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2 shadow-xl space-y-1">
               <div className="flex items-center gap-2">
-                <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-[#FFFFFF] leading-tight">
+                <h2 className="font-serif text-base sm:text-lg font-semibold text-[#FFFFFF] leading-none tracking-wide">
                   {creature.name || 'Homúnculo'}
                 </h2>
                 <button
@@ -1515,45 +1638,21 @@ export function HomunculusView({
                     setHudNameDraft(creature.name || '');
                     setRenamingHud(true);
                   }}
-                  className="p-1.5 rounded-lg text-[#CBD5E1] hover:text-[#F5D061] hover:bg-white/10 transition-colors"
+                  className="p-1 rounded-md text-zinc-400 hover:text-[#F5D061] transition-colors"
                   aria-label="Cambiar nombre de la criatura"
                   title="Cambiar nombre"
                 >
-                  <Edit3 className="w-3.5 h-3.5" />
+                  <Edit3 className="w-3 h-3" />
                 </button>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#E2E8F0] leading-tight">
-                <span className="font-mono tabular-nums font-semibold text-[#F5D061] whitespace-nowrap">
-                  Nv.{levelProgress.level} · {Math.floor(levelProgress.biomass)} bio
-                </span>
-                <span className="text-slate-500" aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums font-medium text-[#7DD3FC] whitespace-nowrap">
-                  Ciclo 30m: {nextCycleMins}m
-                </span>
-                <span className="text-slate-500" aria-hidden="true">·</span>
                 {activeBioForm ? (
-                  <>
-                    <span className="text-[#FDE68A] font-semibold whitespace-nowrap">
-                      {activeBioForm.commonName}
-                    </span>
-                    <span className="text-[#CBD5E1] italic hidden sm:inline">
-                      ({activeBioForm.scientificName})
-                    </span>
-                    <span className="text-slate-500" aria-hidden="true">·</span>
-                    <span className="text-[#E2E8F0] whitespace-nowrap">{activeBioForm.era}</span>
-                    {Boolean(creature.activeFormExpiresAt && creature.activeFormExpiresAt > 0) && (
-                      <>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums font-medium text-[#7DD3FC] whitespace-nowrap inline-block min-w-[74px]">
-                          Muta en {Math.max(0, Math.ceil((Number(creature.activeFormExpiresAt || 0) - circadianNowMs) / 1000))}s
-                        </span>
-                      </>
-                    )}
-                  </>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#0E1526] border border-[#38BDF8]/40 text-[#7DD3FC] leading-none">
+                    {activeBioForm.commonName}
+                  </span>
                 ) : (
-                  <span className="text-[#E2E8F0]">Forma Primordial · Metamorfosis continua</span>
+                  <span className="text-[10px] text-zinc-400 font-medium">Primordial</span>
                 )}
+
                 <button
                   type="button"
                   disabled={circadian.isResting}
@@ -1563,68 +1662,81 @@ export function HomunculusView({
                       showTapHint(err instanceof Error ? err.message : 'No se pudo completar la mutación.');
                     });
                   }}
-                  className="ml-1 px-2.5 py-0.5 rounded-md bg-[#161B29] border border-[#7DD3FC]/40 text-[11px] font-semibold text-[#BAE6FD] hover:border-[#7DD3FC] transition-colors disabled:opacity-45 whitespace-nowrap"
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#161C2C] border border-[#F5D061]/50 text-[#FDE047] hover:border-[#F5D061] transition-colors disabled:opacity-40"
+                  title="Mutar a la siguiente bio-forma adaptativa"
                 >
-                  Mutar (Extinto)
+                  Mutar
                 </button>
               </div>
 
-              {mindSnap && (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#CBD5E1] leading-tight min-h-[16px]">
-                  <span className="text-[#6EE7B7] font-semibold whitespace-nowrap">
-                    Conciencia: {mindSnap.actionLabel}
-                  </span>
-                  <span className="text-slate-500" aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
-                    Energía {Math.round(mindSnap.energy * 100)}%
-                  </span>
-                  {mindSnap.unlockedSkills.length > 0 && (
-                    <>
-                      <span className="text-slate-500" aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums text-[#F5D061] whitespace-nowrap">
-                        {mindSnap.unlockedSkills.length} bio-skills GPU
-                      </span>
-                    </>
-                  )}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#E2E8F0] leading-none">
+                <span className="font-mono tabular-nums font-bold text-[#F5D061]">
+                  Nv.{levelProgress.level}
+                </span>
+                <span className="text-zinc-500 font-mono">·</span>
+                <span className="font-mono text-zinc-300">
+                  {Math.floor(levelProgress.biomass)} bio
+                </span>
+                <span className="text-zinc-500 font-mono">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#34D399] animate-pulse" />
+                  <span className="text-[#A7F3D0]">{mindSnap?.actionLabel || 'Vigilante'}</span>
+                </span>
+                <span className="text-zinc-500 font-mono">·</span>
+                <span className="font-mono text-zinc-300">
+                  {Math.round((mindSnap?.energy ?? 1) * 100)}%
+                </span>
+                <span className="text-zinc-500 font-mono">·</span>
+                <span className="font-mono text-[#38BDF8]">
+                  Ciclo {nextCycleMins}m
+                </span>
+                {Boolean(creature.activeFormExpiresAt && creature.activeFormExpiresAt > 0) && (
+                  <>
+                    <span className="text-zinc-500 font-mono">·</span>
+                    <span className="font-mono text-[#FDE68A]">
+                      {Math.max(0, Math.ceil((Number(creature.activeFormExpiresAt || 0) - circadianNowMs) / 1000))}s
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>
 
-        <div className="pointer-events-auto flex flex-col sm:flex-row items-end sm:items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setIsFullscreen((v) => !v)}
-            className="min-h-[40px] px-3 py-2 rounded-xl bg-[#11131B]/95 border border-white/15 text-xs font-medium text-zinc-200 hover:border-white/30 flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            title={isFullscreen ? 'Salir de pantalla completa' : 'Ampliar espacio visual'}
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[#38BDF8]" /> : <Maximize2 className="w-3.5 h-3.5 text-[#38BDF8]" />}
-            <span className="hidden sm:inline">{isFullscreen ? 'Vista normal' : 'Ampliar vista'}</span>
-          </button>
-
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
           {!isFullscreen && (
             <>
               <button
                 type="button"
                 onClick={onAskProactiveQuestion}
                 disabled={circadian.isResting}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#11131B]/95 border border-white/15 text-xs font-medium text-[#F6F4EF] hover:border-[#D4AF37]/60 flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-45"
+                className="min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl bg-[#080B14]/85 backdrop-blur-md border border-white/15 text-xs font-medium text-white hover:border-[#D4AF37]/60 flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-45 shadow-sm"
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>¿Qué quieres preguntarme?</span>
+                <span className="hidden sm:inline">¿Qué quieres preguntarme?</span>
+                <span className="sm:hidden">Preguntar</span>
               </button>
 
               <button
                 type="button"
                 onClick={onGoToExperiences}
                 disabled={circadian.isResting}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4AF37] text-[#07080C] text-xs font-semibold hover:bg-[#E5C158] transition-colors whitespace-nowrap disabled:opacity-45"
+                className="min-h-[34px] px-3 sm:px-3.5 py-1 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#07080C] text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-45 shadow-md flex items-center gap-1.5"
               >
-                Alimentar experiencia
+                <span>Alimentar</span>
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#080B14]/85 backdrop-blur-md border border-white/15 text-xs font-medium text-zinc-300 hover:text-white hover:border-white/30 flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-sm"
+            title={isFullscreen ? 'Salir de pantalla completa' : 'Ampliar espacio visual'}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[#38BDF8]" /> : <Maximize2 className="w-3.5 h-3.5 text-[#38BDF8]" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Normal' : 'Expandir'}</span>
+          </button>
         </div>
       </div>
 
@@ -1645,6 +1757,8 @@ export function HomunculusView({
           isMuted={metabolic.isMuted}
           renderMode={renderMode}
           customGlbUrl={customGlbUrl}
+          sketchfabModel={sketchfabModel}
+          mutationTier={mutationTier}
           inLimbo={inLimbo}
           isResting={circadian.isResting}
           isSpeaking={creatureSpeaking}
@@ -1653,6 +1767,7 @@ export function HomunculusView({
           ecosystem={ecosystem}
           onCreatureTap={handleCreatureTap}
           onMindSnapshot={handleMindSnapshot}
+          onSketchfabLoadFailed={handleSketchfabLoadFailed}
         />
       </div>
 
@@ -1717,9 +1832,11 @@ export function HomunculusView({
 
       {!inLimbo && activeSheet === 'none' && !tapHint && !circadian.isResting && dockExpanded && (
         <div className="pointer-events-none hidden sm:block absolute bottom-[112px] left-1/2 -translate-x-1/2 z-10 px-3 py-0.5 rounded-lg bg-[#090B12]/70 text-xs text-[#E2E8F0] tracking-wide whitespace-nowrap">
-          {renderMode === 'arena' || customGlbUrl
-            ? 'Toca el suelo para guiarlo · Toca a la criatura para entrar en su cuarto virtual LIMBO'
-            : 'Toca a la criatura para entrar en su cuarto virtual LIMBO'}
+          {sketchfabLoading
+            ? 'Buscando y descomprimiendo modelo 3D orgánico...'
+            : renderMode === 'arena' || customGlbUrl || sketchfabModel
+              ? 'Toca el suelo para guiarlo · Toca a la criatura para entrar en su cuarto virtual LIMBO'
+              : 'Toca a la criatura para entrar en su cuarto virtual LIMBO'}
         </div>
       )}
 
@@ -1755,231 +1872,303 @@ export function HomunculusView({
         </div>
       )}
 
+      {/* Extremo izquierdo inferior: Adam Jensen MacSons Trademark Dedication Card */}
       {!inLimbo && (
-        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 w-[min(860px,calc(100%-20px))] flex flex-col items-center">
+        <div className="pointer-events-auto absolute bottom-3 left-3 sm:left-4 z-20 flex items-center gap-2.5 bg-[#080B14]/92 backdrop-blur-md border border-[#F5D061]/40 rounded-2xl px-3 py-2 shadow-2xl select-none max-w-[280px] sm:max-w-xs transition-transform hover:scale-[1.02]">
+          <AdamJensenTrademarkBadge />
+          <div className="flex flex-col min-w-0 text-left">
+            <span className="text-xs sm:text-[13px] font-semibold text-white tracking-wide truncate">
+              MacSons<sup className="text-[9px] text-[#F5D061] ml-0.5 font-bold">TM</sup> · Colectivo Hijos de la Mac
+            </span>
+            <span className="text-[11px] text-[#CBD5E1] truncate">
+              Síguenos en{' '}
+              <a
+                href="https://youtube.com/@macsons.1"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[#7DD3FC] hover:text-[#BAE6FD] underline font-semibold transition-colors"
+              >
+                YouTube macsons.1
+              </a>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {!inLimbo && (
+        <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 md:left-auto md:right-4 md:translate-x-0 z-20 flex flex-col items-center md:items-end max-w-[calc(100%-24px)] md:max-w-[700px]">
           <button
             type="button"
             onClick={() => setDockExpanded((v) => !v)}
             title={dockExpanded ? 'Ocultar controles (tecla H)' : 'Mostrar controles (tecla H)'}
-            className="mb-1.5 min-h-[32px] px-3.5 py-1 rounded-lg bg-[#0B0E17]/95 border border-white/20 text-xs font-medium text-[#F1F5F9] hover:text-white flex items-center gap-1.5 transition-colors shadow"
+            className="mb-1.5 min-h-[28px] px-3 py-0.5 rounded-lg bg-[#080B14]/90 backdrop-blur-md border border-white/20 text-[11px] font-medium text-zinc-300 hover:text-white flex items-center gap-1.5 transition-colors shadow"
           >
             {dockExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
             <span>{dockExpanded ? 'Ocultar controles' : 'Mostrar controles'}</span>
           </button>
 
           {dockExpanded && (
-            <div className="w-full bg-[#0B0E17]/95 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2 shadow-2xl">
-              <div className="flex items-center gap-1 bg-[#06080E] border border-white/10 p-1 rounded-xl overflow-x-auto">
-                {(
-                  [
-                    ['front', 'Frontal'],
-                    ['orbit', 'Órbita'],
-                    ['top', 'Cenital'],
-                    ['close', 'Detalle'],
-                    ['world', 'Mundo'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setCameraPreset(key)}
-                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                      cameraPreset === key
-                        ? 'bg-[#252C44] text-[#FFFFFF] border border-[#7DD3FC]/35'
-                        : 'text-[#CBD5E1] hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            <div className="w-full bg-[#080B14]/92 backdrop-blur-md border border-white/15 rounded-2xl p-2 sm:p-2.5 flex flex-col gap-2 shadow-2xl">
+              {/* Row 1: Camera Presets Bar & Mode Segment */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 pb-1.5">
+                <div className="flex items-center gap-0.5 bg-[#05070E] border border-white/12 p-0.5 rounded-xl">
+                  {(
+                    [
+                      ['front', 'Frontal', Eye],
+                      ['orbit', 'Órbita', RotateCw],
+                      ['top', 'Cenital', Compass],
+                      ['close', 'Detalle', ZoomIn],
+                      ['world', 'Mundo', Globe],
+                    ] as const
+                  ).map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setCameraPreset(key)}
+                      className={`min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap ${
+                        cameraPreset === key
+                          ? 'bg-[#1F273D] text-[#FFFFFF] border border-[#7DD3FC]/50 shadow-sm'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                      title={`Cámara ${label}`}
+                    >
+                      <Icon className="w-3 h-3 text-[#7DD3FC]" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={glbInputRef}
-                  type="file"
-                  accept=".glb,.gltf"
-                  onChange={handleGlbFileChange}
-                  className="hidden"
-                />
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    if (sketchfabModel) {
+                      setSketchfabModel((prev) => {
+                        prev?.archive.cleanup();
+                        return null;
+                      });
+                      setRenderMode('anatomical');
+                      showTapHint('Modo procedural restaurado.');
+                      return;
+                    }
                     setRenderMode((m) =>
                       m === 'anatomical' ? 'organic' : m === 'organic' ? 'arena' : 'anatomical'
-                    )
+                    );
+                  }}
+                  className={`min-h-[30px] px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
+                    sketchfabModel && !customGlbUrl
+                      ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-100'
+                      : renderMode === 'arena' && !customGlbUrl
+                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/60 text-[#E0F2FE]'
+                        : renderMode === 'organic' && !customGlbUrl
+                          ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
+                          : 'bg-[#121624] border-white/15 text-[#F1F5F9] hover:border-white/35'
+                  }`}
+                  title={
+                    sketchfabModel
+                      ? 'Volver al modo procedural (también se activa automáticamente si falla la red)'
+                      : 'Alternar modo visual: Anatómico, Orgánico vivo o Arena 3D'
                   }
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    renderMode === 'arena' && !customGlbUrl
-                      ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/60 text-[#E0F2FE]'
-                      : renderMode === 'organic' && !customGlbUrl
-                        ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                        : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                  title="Alternar entre Anatómico, Orgánico vivo y Arena táctil 3D"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#F5D061]" />
+                  <Sparkles className="w-3 h-3 text-[#F5D061]" />
                   <span>
-                    {renderMode === 'arena'
-                      ? 'Arena táctil'
-                      : renderMode === 'organic'
-                        ? 'Orgánico vivo'
-                        : 'Anatómico'}
+                    {sketchfabModel && !customGlbUrl
+                      ? 'Sketchfab 3D'
+                      : renderMode === 'arena'
+                        ? 'Arena 3D'
+                        : renderMode === 'organic'
+                          ? 'Orgánico'
+                          : 'Anatómico'}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (customGlbUrl) {
-                      setCustomGlbUrl(null);
-                      showTapHint('Modelo .GLB retirado; restaurada morfología procedural.');
-                    } else {
-                      glbInputRef.current?.click();
-                    }
-                  }}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    customGlbUrl
-                      ? 'bg-emerald-950/55 border-emerald-400/60 text-emerald-100'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                  title="Cargar modelo .glb o .gltf local en el visor 3D"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#6EE7B7]" />
-                  <span>{customGlbUrl ? 'Quitar .GLB' : '.GLB local'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSheet('none');
-                    onSetInLimbo(true);
-                  }}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#38BDF8]/22 border border-[#7DD3FC]/65 text-[#E0F2FE] hover:bg-[#38BDF8]/30 transition-colors whitespace-nowrap"
-                >
-                  <Cpu className="w-4 h-4 text-[#7DD3FC]" />
-                  <span>
-                    Entrar al Limbo{pendingTaskCount > 0 ? ` (${pendingTaskCount})` : ''}
-                  </span>
-                </button>
+              </div>
 
-                {ecosystem && (
+              {/* Row 2: Core Spaces, Actions & Sensory Tools */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setActiveSheet('none');
-                      setEcosystemPanelOpen((v) => !v);
+                      onSetInLimbo(true);
                     }}
-                    className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                      ecosystemPanelOpen
-                        ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
-                        : ecosystem.dangerousCreatures.some((d) => !d.isEvaded)
-                        ? 'bg-rose-950/55 border-rose-400/65 text-rose-100 hover:bg-rose-900/60'
-                        : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                    }`}
+                    className="min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#0D1527] border border-[#38BDF8]/50 text-[#E0F2FE] hover:bg-[#15203A] transition-colors whitespace-nowrap shadow-sm"
+                    title="Entrar al cuarto virtual cuántico LIMBO"
                   >
-                    {ecosystem.dangerousCreatures.some((d) => !d.isEvaded) ? (
-                      <ShieldAlert className="w-4 h-4 text-rose-300" />
-                    ) : (
-                      <Orbit className="w-4 h-4 text-[#6EE7B7]" />
-                    )}
-                    <span>
-                      Ecosistema ({ecosystem.dangerousCreatures.filter((d) => !d.isEvaded).length} peligros)
-                    </span>
+                    <Cpu className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    <span>Limbo{pendingTaskCount > 0 ? ` (${pendingTaskCount})` : ''}</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={handleSpeakIdentity}
-                  disabled={freeSpeechLoading}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap disabled:opacity-50 ${
-                    creatureSpeaking
-                      ? 'bg-[#38BDF8]/22 border-[#7DD3FC]/65 text-[#E0F2FE]'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                  title="Escuchar un pensamiento espontáneo de libre albedrío"
-                >
-                  <Volume2 className="w-4 h-4 text-[#7DD3FC]" />
-                  <span>
-                    {freeSpeechLoading
-                      ? 'Pensando...'
-                      : creatureSpeaking
-                        ? 'Detener voz'
-                        : 'Voz libre'}
-                  </span>
-                </button>
+                  {ecosystem && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSheet('none');
+                        setEcosystemPanelOpen((v) => !v);
+                      }}
+                      className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
+                        ecosystemPanelOpen
+                          ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
+                          : ecosystem.dangerousCreatures.some((d) => !d.isEvaded)
+                          ? 'bg-rose-950/60 border-rose-400/70 text-rose-100 animate-pulse'
+                          : 'bg-[#121624] border-white/15 text-[#F1F5F9] hover:border-white/35'
+                      }`}
+                      title="Panel de supervisión del ecosistema viviente"
+                    >
+                      {ecosystem.dangerousCreatures.some((d) => !d.isEvaded) ? (
+                        <ShieldAlert className="w-3.5 h-3.5 text-rose-300" />
+                      ) : (
+                        <Orbit className="w-3.5 h-3.5 text-[#34D399]" />
+                      )}
+                      <span>
+                        Ecosistema
+                        {ecosystem.dangerousCreatures.filter((d) => !d.isEvaded).length > 0 &&
+                          ` (${ecosystem.dangerousCreatures.filter((d) => !d.isEvaded).length})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
 
-                {onToggleAutonomousFreeWill && (
+                <div className="flex items-center gap-1 sm:gap-1.5">
                   <button
                     type="button"
-                    onClick={onToggleAutonomousFreeWill}
-                    className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                      autonomousFreeWill
-                        ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                        : 'bg-[#171C2B] border-white/20 text-[#CBD5E1]'
+                    onClick={handleSpeakIdentity}
+                    disabled={freeSpeechLoading}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                      creatureSpeaking
+                        ? 'bg-[#38BDF8]/25 border-[#7DD3FC]/70 text-[#E0F2FE]'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
                     }`}
-                    title="Permitir que el Homúnculo moldeé su mundo y hable libremente"
+                    title="Escuchar pensamiento espontáneo libre"
                   >
-                    <Wand2 className="w-3.5 h-3.5 text-[#F5D061]" />
-                    <span>{autonomousFreeWill ? 'Albedrío ON' : 'Albedrío OFF'}</span>
+                    <Volume2 className="w-3.5 h-3.5 text-[#7DD3FC]" />
+                    <span className="hidden sm:inline">
+                      {freeSpeechLoading ? 'Pensando...' : creatureSpeaking ? 'Hablando' : 'Voz'}
+                    </span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAmbientPresence()}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    ambientPresenceActive
-                      ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                  title="Permitir visión y escucha ambiental discreta sin recuadro de cámara"
-                >
-                  <Radio className="w-3.5 h-3.5 text-[#6EE7B7]" />
-                  <span>{ambientPresenceActive ? 'Presencia ON' : 'Presencia'}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAmbientPresence()}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      ambientPresenceActive
+                        ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-100'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
+                    }`}
+                    title="Presencia ambiental discreta (visión y oído de fondo)"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-[#34D399]" />
+                    <span className="hidden sm:inline">
+                      {ambientPresenceActive ? 'Presencia ON' : 'Presencia'}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    ensureAudioUnlocked();
-                    void onToggleMute({ isMuted: !metabolic.isMuted });
-                  }}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    metabolic.isMuted
-                      ? 'bg-rose-950/55 border-rose-400/60 text-rose-100'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                  title={metabolic.autoMuteEnabled ? 'Auto-mute activo tras voz o ciclo de 30 min' : 'Silencio manual'}
-                >
-                  {metabolic.isMuted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-[#F5D061]" />}
-                  <span>{metabolic.isMuted ? 'Silenciado' : 'Audio ON'}</span>
-                </button>
+                  {onToggleAutonomousFreeWill && (
+                    <button
+                      type="button"
+                      onClick={onToggleAutonomousFreeWill}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                        autonomousFreeWill
+                          ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
+                          : 'bg-[#121624] border-white/15 text-zinc-400 hover:text-white'
+                      }`}
+                      title="Libre albedrío autónomo de la criatura"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-[#F5D061]" />
+                      <span className="hidden md:inline">Albedrío</span>
+                    </button>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet(activeSheet === 'dna' ? 'none' : 'dna')}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    activeSheet === 'dna'
-                      ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                >
-                  <Dna className="w-4 h-4 text-[#F5D061]" />
-                  <span>ADN</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureAudioUnlocked();
+                      void onToggleMute({ isMuted: !metabolic.isMuted });
+                    }}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      metabolic.isMuted
+                        ? 'bg-rose-950/50 border-rose-400/50 text-rose-200'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
+                    }`}
+                    title={metabolic.isMuted ? 'Audio silenciado (clic para activar)' : 'Audio activo'}
+                  >
+                    {metabolic.isMuted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-rose-300" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-[#F5D061]" />
+                    )}
+                    <span className="hidden md:inline">{metabolic.isMuted ? 'Mudo' : 'Audio'}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet(activeSheet === 'sensors' ? 'none' : 'sensors')}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    activeSheet === 'sensors'
-                      ? 'bg-[#38BDF8]/22 border-[#7DD3FC]/65 text-[#E0F2FE]'
-                      : 'bg-[#171C2B] border-white/20 text-[#F1F5F9] hover:border-white/40'
-                  }`}
-                >
-                  <Eye className="w-4 h-4 text-[#7DD3FC]" />
-                  <span>Observación</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(activeSheet === 'dna' ? 'none' : 'dna')}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      activeSheet === 'dna'
+                        ? 'bg-[#F5D061]/20 border-[#F5D061]/60 text-[#FEF3C7]'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
+                    }`}
+                    title="Genoma y bio-habilidades"
+                  >
+                    <Dna className="w-3.5 h-3.5 text-[#F5D061]" />
+                    <span className="hidden sm:inline">ADN</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(activeSheet === 'sensors' ? 'none' : 'sensors')}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      activeSheet === 'sensors'
+                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/60 text-[#E0F2FE]'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
+                    }`}
+                    title="Observación sensorial multimodal"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-[#7DD3FC]" />
+                    <span className="hidden sm:inline">Sensores</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(activeSheet === 'graphics' ? 'none' : 'graphics')}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      activeSheet === 'graphics'
+                        ? 'bg-[#38BDF8]/20 border-[#7DD3FC]/70 text-[#E0F2FE]'
+                        : 'bg-[#121624] border-white/15 text-zinc-300 hover:text-white hover:border-white/35'
+                    }`}
+                    title="HOMÚNCULO Neural Graphics Control Center"
+                  >
+                    <Sliders className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    <span className="hidden sm:inline">Gráficos</span>
+                  </button>
+
+                  <input
+                    ref={glbInputRef}
+                    type="file"
+                    accept=".glb,.gltf"
+                    onChange={handleGlbFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customGlbUrl) {
+                        setCustomGlbUrl(null);
+                        showTapHint('Modelo .GLB retirado; restaurada morfología procedural.');
+                      } else {
+                        glbInputRef.current?.click();
+                      }
+                    }}
+                    className={`min-h-[32px] px-2 py-1 rounded-xl text-xs font-semibold flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                      customGlbUrl
+                        ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-100'
+                        : 'bg-[#121624] border-white/15 text-zinc-400 hover:text-white'
+                    }`}
+                    title="Cargar o retirar modelo .GLB local"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#34D399]" />
+                    <span className="hidden md:inline">{customGlbUrl ? '.GLB ON' : '.GLB'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2272,6 +2461,12 @@ export function HomunculusView({
               <span>Volver a vista completa</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {activeSheet === 'graphics' && (
+        <div className="absolute inset-x-3 bottom-3 z-20 max-w-4xl mx-auto max-h-[calc(100%-72px)] overflow-y-auto">
+          <NeuralGraphicsControlCenter onClose={() => setActiveSheet('none')} />
         </div>
       )}
 

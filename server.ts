@@ -42,6 +42,12 @@ import {
   syncWorkspaceToGitHubRepo,
   triggerGraphicRobotWorkflow,
 } from './server/githubService.ts';
+import {
+  fetchSketchfabGltfZipBuffer,
+  getConfiguredSketchfabToken,
+  isValidSketchfabUid,
+  searchSketchfabModels,
+} from './server/sketchfabService.ts';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -273,7 +279,53 @@ app.get('/api/health', (_req: Request, res: Response) => {
     models: AI_MODEL_CONFIG,
     parallelAiLanes: 4,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+    sketchfabConfigured: Boolean(getConfiguredSketchfabToken()),
   });
+});
+
+app.get('/api/sketchfab/status', verifyLocalSession, (_req: LocalSessionRequest, res: Response) => {
+  res.json({
+    configured: Boolean(getConfiguredSketchfabToken()),
+  });
+});
+
+app.get('/api/sketchfab/search', verifyLocalSession, async (req: LocalSessionRequest, res: Response) => {
+  try {
+    const keyword = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const maxFaces = req.query.maxFaces != null ? Number(req.query.maxFaces) : undefined;
+    const result = await searchSketchfabModels({ keyword, maxFaces });
+    res.json(result);
+  } catch (err) {
+    console.error('Sketchfab search error:', err);
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Error consultando modelos 3D en Sketchfab.',
+    });
+  }
+});
+
+app.get('/api/sketchfab/model/:uid/download', verifyLocalSession, async (req: LocalSessionRequest, res: Response) => {
+  try {
+    const uid = req.params.uid;
+    if (!isValidSketchfabUid(uid)) {
+      res.status(400).json({ error: 'UID de Sketchfab inválido.' });
+      return;
+    }
+    if (!getConfiguredSketchfabToken()) {
+      res.status(503).json({
+        error: 'SKETCHFAB_API_TOKEN no está configurado en Settings > Secrets.',
+      });
+      return;
+    }
+    const { buffer } = await fetchSketchfabGltfZipBuffer(uid);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(buffer);
+  } catch (err) {
+    console.error('Sketchfab download proxy error:', err);
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Error descargando paquete glTF desde Sketchfab.',
+    });
+  }
 });
 
 app.post('/api/ai/analyze-experience', verifyLocalSession, async (req: LocalSessionRequest, res: Response) => {

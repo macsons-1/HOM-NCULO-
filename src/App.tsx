@@ -1577,8 +1577,8 @@ export default function App() {
         />
       )}
 
-      {/* MacSons Trademark Dedication Footer */}
-      <MacSonsFooter />
+      {/* MacSons Trademark Dedication Footer on document views */}
+      {activeTab !== 'homunculus' && <MacSonsFooter />}
     </div>
   );
 }
